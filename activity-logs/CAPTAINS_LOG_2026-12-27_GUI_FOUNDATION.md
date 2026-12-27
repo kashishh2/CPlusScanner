@@ -102,7 +102,8 @@ First CMake configure fetches SDL3 and Dear ImGui from their pinned upstream tag
 
 ## 6. Validation and known limitations
 
-- This source update has not yet been built locally or in CI at the time this log was authored.
+- GitHub Actions run 52148116309 was triggered for commit 181e69caeda45e9ac8f553305de32e57d7335945. At the time of this log update, the Windows, macOS, and Ubuntu jobs were still in progress; no build/test success is claimed.
+- No local build was run in this session.
 - Validate CMake FetchContent target names and SDL3 backend compilation on Windows, macOS, and Linux through CI.
 - Validate GUI launch on a machine with a graphical desktop session.
 - Validate GUI SSH connection against a real VM only after host-key fingerprint verification, key setup, and agent installation.
