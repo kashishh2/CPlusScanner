@@ -130,6 +130,12 @@ See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment
 - The current application is a development executable, not a packaged installer or signed platform app.
 - No CIS assessment, remote inventory, or PDF report is implemented.
 
+### CI failure analysis and third correction iteration
+- Inspected the actual cross-platform GitHub Actions failure logs rather than assuming the latest commit was buildable.
+- Windows and macOS exposed `SDL_INIT_TIMER` as an undefined identifier under SDL3. Removed that obsolete flag; SDL3 timer initialization is automatic.
+- Ubuntu CMake failed because the runner had neither X11 nor Wayland development libraries. Added a Linux-only workflow prerequisite installation step before configure.
+- The next CI run must confirm these fixes on all three runners. Until that run completes, compilation remains unverified.
+
 ### Second iteration — negative CLI-path coverage
 - Added five exact-exit-code CTest cases for malformed port input, timeout above the supported maximum, duplicate controller host option, duplicate agent operation, and duplicate agent request ID.
 - Expanded TEST_PLAN.md with the corresponding manual/automated coverage references.

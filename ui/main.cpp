@@ -189,7 +189,7 @@ void render_ui(AppState& state) {
 } // namespace
 
 int main(int, char**) {
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER)) {
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
     }

@@ -16,6 +16,8 @@ This milestone provides a desktop UI and an SSH agent ping only. It does not exe
 | S-04 | Inspect controller-core build | GUI links the same controller logic; CLI entry point is excluded from controller-core. |
 | S-05 | Confirm dependency pinning | SDL3 and Dear ImGui use fixed release tags. |
 | S-06 | Verify ImGui backends | SDL3 platform and SDL_Renderer3 backend APIs match the pinned ImGui version. |
+| S-07 | Review CI platform prerequisites | Ubuntu runner installs SDL3 X11/Wayland development dependencies before CMake configure. |
+| S-08 | Review SDL3 initialization | GUI uses SDL3-supported initialization flags; do not use removed SDL2-era flags. |
 
 ## B. Input validation
 
