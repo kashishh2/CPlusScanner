@@ -6,7 +6,7 @@
 
 namespace cisscanner {
 inline constexpr const char* kProtocolVersion = "1";
-inline constexpr const char* kAgentVersion = "0.1.0";
+inline constexpr const char* kAgentVersion = "0.2.0";
 
 inline std::string json_escape(std::string_view value) {
     std::string escaped;

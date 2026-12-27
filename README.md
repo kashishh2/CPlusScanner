@@ -6,19 +6,19 @@ CPlusScanner is a C++17 desktop security configuration assessment tool in develo
 
 The project currently includes:
 - A cross-platform SSH controller with public-key-only authentication and strict host-key verification.
-- A short-lived target agent supporting protocol-v1 ping and basic system-info operations.
+- A short-lived target agent supporting ping, system inventory, and fixed read-only Linux evidence collectors.
 - A native desktop UI built with Dear ImGui and SDL3.
-- A GUI connection screen that invokes the existing controller implementation in-process and reports the SSH agent handshake result.
-- CIS Assessment and Report UI sections, currently disabled until benchmark-derived rules, remote evidence collection, and result/report models are implemented.
+- A GUI connection screen and an external rule-pack assessment flow that uses the same SSH security policy.
+- Assessment results with Pass, Fail, Manual, Not evaluated, and Error outcomes, plus standalone HTML report export.
 
-**The GUI does not yet execute CIS controls or generate PDF reports.** The repository's CIS catalogue contains benchmark metadata and official references only; it does not contain detailed CIS recommendation rules or tested collectors. Do not interpret a successful SSH connection as a successful assessment.
+**No CIS recommendation text or CIS-derived rule pack is bundled.** The assessment engine loads an operator-supplied local TSV rule pack and provides a small fixed set of read-only Linux collectors. It requires an exact target OS/version match. The UI lists the Ubuntu 22.04 CIS benchmark metadata option and four profiles, but an external pack is required to run checks. A connection success only confirms the SSH agent ping; a completed rule-pack assessment is not CIS certification.
 
 ## Architecture
 
-1. **Controller/UI:** runs on the operator's host, provides the native UI, invokes the hardened SSH controller, and will orchestrate assessment operations.
+1. **Controller/UI:** runs on the operator's host, provides the native UI, and orchestrates assessment operations through the hardened SSH path.
 2. **Agent:** a short-lived C++ process on the target VM, exposing a narrow, fixed, versioned operation interface.
-3. **Assessment engine (next implementation stage):** will evaluate platform-specific read-only evidence against explicitly versioned CIS rules.
-4. **Reporting (later stage):** will produce a PDF with control identifiers, outcomes, evidence, and assessment metadata.
+3. **Assessment engine:** loads an external, versioned rule pack, invokes allowlisted read-only collectors, and records evidence and outcomes.
+4. **Reporting:** saves assessment metadata, outcomes, and collected evidence as an HTML report.
 
 ## UI technology
 
@@ -32,7 +32,7 @@ The UI and controller code are built into the CPlusScanner executable. The exist
 
 ## Build and run
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for exact prerequisites, configure/build/test/run commands for macOS, Windows, and Debian/Ubuntu Linux.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for exact prerequisites, configure/build/test/run commands for macOS, Windows, and Debian/Ubuntu Linux. See [RULE_PACK_FORMAT.md](RULE_PACK_FORMAT.md) for the external rules format and supported collectors.
 
 For target VM and SSH key setup, see [CONNECTION.md](CONNECTION.md).
 
@@ -54,10 +54,10 @@ Benchmark metadata and official CIS references are maintained under [CIS standar
 
 - **Part 0 — Scope and benchmark catalogue:** documented.
 - **Part 1 — SSH connection foundation:** CLI controller and agent implemented; native UI connection screen added. Real end-to-end SSH testing against provisioned VMs remains outstanding unless separately recorded.
-- **Part 2 — Remote system inventory:** request and validate OS/version/architecture details through the controller.
-- **Part 3 — Assessment framework:** define versioned rule, evidence, applicability, and outcome models using appropriately licensed CIS material.
-- **Part 4 — Platform collectors:** implement and test read-only checks against lab VMs.
-- **Part 5 — Reporting:** generate auditable PDF reports from real assessment results.
+- **Part 2 — Remote system inventory:** implemented for OS ID/version and host details.
+- **Part 3 — Generic assessment framework:** implemented for external, versioned rule packs and explicit profiles.
+- **Part 4 — Platform collectors:** initial read-only Linux collectors implemented; broader coverage and real-VM validation remain.
+- **Part 5 — Reporting:** HTML report export implemented; PDF export remains future work.
 
 ## Repository layout
 

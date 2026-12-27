@@ -9,6 +9,9 @@ option(CPLUSSCANNER_BUILD_GUI "Build the SDL3/Dear ImGui desktop application" ON
 
 find_package(Threads REQUIRED)
 
+add_library(cisscanner-assessment STATIC assessment.cpp)
+target_include_directories(cisscanner-assessment PUBLIC include)
+
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -18,12 +21,12 @@ target_include_directories(cisscanner-agent PRIVATE include)
 
 add_executable(cisscanner-controller controller/main.cpp)
 target_include_directories(cisscanner-controller PRIVATE include)
-target_link_libraries(cisscanner-controller PRIVATE Threads::Threads)
+target_link_libraries(cisscanner-controller PRIVATE Threads::Threads cisscanner-assessment)
 
 add_library(cisscanner-controller-core STATIC controller/main.cpp)
 target_include_directories(cisscanner-controller-core PUBLIC include)
 target_compile_definitions(cisscanner-controller-core PRIVATE CPLUSSCANNER_NO_MAIN)
-target_link_libraries(cisscanner-controller-core PUBLIC Threads::Threads)
+target_link_libraries(cisscanner-controller-core PUBLIC Threads::Threads cisscanner-assessment)
 
 if(CPLUSSCANNER_BUILD_GUI)
   include(FetchContent)
@@ -72,7 +75,7 @@ if(CPLUSSCANNER_BUILD_GUI)
 endif()
 
 if(MSVC)
-  set(_project_targets cisscanner-agent cisscanner-controller cisscanner-controller-core)
+  set(_project_targets cisscanner-agent cisscanner-controller cisscanner-controller-core cisscanner-assessment)
   if(CPLUSSCANNER_BUILD_GUI)
     list(APPEND _project_targets cisscanner-imgui cisscanner)
   endif()
@@ -80,7 +83,7 @@ if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /permissive-)
   endforeach()
 else()
-  set(_project_targets cisscanner-agent cisscanner-controller cisscanner-controller-core)
+  set(_project_targets cisscanner-agent cisscanner-controller cisscanner-controller-core cisscanner-assessment)
   if(CPLUSSCANNER_BUILD_GUI)
     list(APPEND _project_targets cisscanner-imgui cisscanner)
   endif()
@@ -97,14 +100,25 @@ else()
   target_compile_options(cisscanner-validation-tests PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
+add_executable(cisscanner-assessment-tests tests/assessment_tests.cpp assessment.cpp)
+target_include_directories(cisscanner-assessment-tests PRIVATE include)
+if(MSVC)
+  target_compile_options(cisscanner-assessment-tests PRIVATE /W4 /permissive-)
+else()
+  target_compile_options(cisscanner-assessment-tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 enable_testing()
 add_test(NAME input_validation COMMAND cisscanner-validation-tests)
+add_test(NAME assessment_rule_pack COMMAND cisscanner-assessment-tests)
+add_test(NAME assessment_demo_pack
+  COMMAND cisscanner-assessment-tests "${CMAKE_CURRENT_SOURCE_DIR}/examples/demo-rule-pack.tsv")
 add_test(NAME agent_ping COMMAND cisscanner-agent --ping --request-id cmake-test)
 set_tests_properties(agent_ping PROPERTIES
   PASS_REGULAR_EXPRESSION [=["protocol_version":"1".*"status":"ok".*"operation":"ping".*"request_id":"cmake-test"]=])
 add_test(NAME agent_system_info COMMAND cisscanner-agent --system-info --request-id cmake-test)
 set_tests_properties(agent_system_info PROPERTIES
-  PASS_REGULAR_EXPRESSION [=["operation":"system_info".*"system":".*".*"architecture":".*".*"hostname":"]=])
+  PASS_REGULAR_EXPRESSION [=["operation":"system_info".*"system":".*".*"architecture":".*".*"hostname":".*".*"os_id":".*".*"os_version":"]=])
 
 set(_expect_exit_script "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_exit_code.cmake")
 add_test(NAME agent_rejects_invalid_arguments
@@ -131,6 +145,11 @@ add_test(NAME agent_rejects_duplicate_request_id
   COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-agent>"
           "-DEXPECTED_EXIT_CODE=2"
           "-DARGUMENTS=--ping;--request-id;first;--request-id;second"
+          -P "${_expect_exit_script}")
+add_test(NAME agent_rejects_collector_without_operation
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-agent>"
+          "-DEXPECTED_EXIT_CODE=2"
+          "-DARGUMENTS=--collector;file_exists;--argument;/etc/os-release"
           -P "${_expect_exit_script}")
 add_test(NAME controller_rejects_malformed_port
   COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-controller>"

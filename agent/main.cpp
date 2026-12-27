@@ -1,13 +1,18 @@
 #include "protocol.hpp"
 
 #include <exception>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <new>
+#include <sstream>
 #include <string>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -69,6 +74,26 @@ std::string host_name() {
 #endif
 }
 
+std::string os_release_value(const std::string& key) {
+#ifdef __linux__
+    std::ifstream input("/etc/os-release");
+    std::string line;
+    const std::string prefix = key + "=";
+    while (std::getline(input, line)) {
+        if (line.compare(0, prefix.size(), prefix) != 0) continue;
+        std::string value = line.substr(prefix.size());
+        if (value.size() >= 2 && ((value.front() == '"' && value.back() == '"') ||
+                                  (value.front() == '\'' && value.back() == '\''))) {
+            value = value.substr(1, value.size() - 2);
+        }
+        return value;
+    }
+#else
+    (void)key;
+#endif
+    return "unknown";
+}
+
 bool valid_id(const std::string& value) {
     if (value.empty() || value.size() > 64) {
         return false;
@@ -81,33 +106,179 @@ bool valid_id(const std::string& value) {
     }
     return true;
 }
+
+bool safe_collector_argument(const std::string& value) {
+    if (value.empty() || value.size() > 512) return false;
+    for (const unsigned char c : value) {
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '-' ||
+              c == '.' || c == ':' || c == '+' || c == '=')) return false;
+    }
+    return true;
+}
+
+std::string collect_value(const std::string& collector,
+                          const std::string& argument,
+                          const std::string& secondary,
+                          bool& ok,
+                          std::string& error) {
+    ok = false;
+    if (os_name() != "Linux") {
+        error = "This collector is currently supported only on Linux.";
+        return {};
+    }
+    if (!safe_collector_argument(argument) ||
+        (!secondary.empty() && !safe_collector_argument(secondary))) {
+        error = "Collector arguments contain unsupported characters.";
+        return {};
+    }
+    if (collector == "file_exists") {
+        if (argument.front() != '/') {
+            error = "File path must be absolute.";
+            return {};
+        }
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(argument, ec);
+        if (ec) { error = "Could not inspect the requested file path."; return {}; }
+        ok = true;
+        return exists ? "present" : "absent";
+    }
+    if (collector == "file_mode") {
+#ifdef _WIN32
+        error = "File mode collection is not supported on Windows.";
+        return {};
+#else
+        if (argument.front() != '/') { error = "File path must be absolute."; return {}; }
+        struct stat info{};
+        if (stat(argument.c_str(), &info) != 0) {
+            error = "Could not read permissions for the requested path.";
+            return {};
+        }
+        char mode[8]{};
+        snprintf(mode, sizeof(mode), "%o", static_cast<unsigned>(info.st_mode & 07777));
+        ok = true;
+        return mode;
+#endif
+    }
+    if (collector == "sysctl_value") {
+#ifdef __linux__
+        if (argument.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") != std::string::npos ||
+            argument.find("..") != std::string::npos || argument.front() == '.' || argument.back() == '.') {
+            error = "Invalid kernel parameter key.";
+            return {};
+        }
+        std::string relative = argument;
+        for (char& c : relative) if (c == '.') c = '/';
+        const std::string path = "/proc/sys/" + relative;
+        std::ifstream input(path);
+        std::string value;
+        if (!input || !std::getline(input, value)) {
+            error = "Could not read the requested kernel parameter.";
+            return {};
+        }
+        ok = true;
+        return value;
+#endif
+    }
+    if (collector == "dpkg_package") {
+#ifdef __linux__
+        if (argument.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-:") != std::string::npos) {
+            error = "Invalid Debian package name.";
+            return {};
+        }
+        std::ifstream input("/var/lib/dpkg/status");
+        if (!input) { error = "Could not read dpkg package status."; return {}; }
+        std::string line;
+        std::string package;
+        std::string status;
+        const auto finish_record = [&]() { return package == argument && status == "install ok installed"; };
+        while (std::getline(input, line)) {
+            if (line.empty()) {
+                if (finish_record()) { ok = true; return "installed"; }
+                package.clear(); status.clear();
+            } else if (line.compare(0, 9, "Package: ") == 0) package = line.substr(9);
+            else if (line.compare(0, 8, "Status: ") == 0) status = line.substr(8);
+        }
+        if (finish_record()) { ok = true; return "installed"; }
+        ok = true;
+        return "not-installed";
+#endif
+    }
+    if (collector == "mount_option") {
+#ifdef __linux__
+        if (argument.front() != '/' || secondary.empty()) {
+            error = "Mount option collector needs an absolute mount path and option.";
+            return {};
+        }
+        std::ifstream input("/proc/self/mounts");
+        if (!input) { error = "Could not read mounted filesystem information."; return {}; }
+        std::string source, mount_path, type, options;
+        while (input >> source >> mount_path >> type >> options) {
+            std::string ignored;
+            std::getline(input, ignored);
+            if (mount_path != argument) continue;
+            std::istringstream option_stream(options);
+            std::string option;
+            while (std::getline(option_stream, option, ',')) {
+                if (option == secondary) { ok = true; return "present"; }
+            }
+            ok = true;
+            return "absent";
+        }
+        error = "The requested mount point was not found.";
+        return {};
+#endif
+    }
+    error = "Unknown collector type.";
+    return {};
+}
 } // namespace
 
 int main(int argc, char* argv[]) {
     try {
     std::string operation;
     std::string request_id;
+    std::string collector;
+    std::string collector_argument;
+    std::string collector_secondary;
     bool request_id_seen = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string argument = argv[i];
 
-        if (argument == "--ping" || argument == "--system-info") {
+        if (argument == "--ping" || argument == "--system-info" || argument == "--collect") {
             if (!operation.empty()) {
                 std::cerr << "Specify exactly one operation.\n";
                 return 2;
             }
             operation = argument;
-        } else if (argument == "--request-id") {
-            if (request_id_seen || i + 1 >= argc) {
+        } else if (argument == "--collector" || argument == "--argument" ||
+                   argument == "--secondary-argument" || argument == "--request-id") {
+            if (argument == "--request-id" && request_id_seen) {
                 std::cerr << "--request-id must be supplied once with a value.\n";
                 return 2;
             }
-            request_id_seen = true;
-            request_id = argv[++i];
-            if (!valid_id(request_id)) {
-                std::cerr << "Invalid request ID.\n";
+            if (i + 1 >= argc) {
+                std::cerr << argument << " requires a value.\n";
                 return 2;
+            }
+            const std::string value = argv[++i];
+            if (argument == "--collector") {
+                if (!collector.empty()) return 2;
+                collector = value;
+            } else if (argument == "--argument") {
+                if (!collector_argument.empty()) return 2;
+                collector_argument = value;
+            } else if (argument == "--secondary-argument") {
+                if (!collector_secondary.empty()) return 2;
+                collector_secondary = value;
+            } else {
+                request_id_seen = true;
+                request_id = value;
+                if (!valid_id(request_id)) {
+                    std::cerr << "Invalid request ID.\n";
+                    return 2;
+                }
             }
         } else {
             std::cerr << "Unsupported argument: " << argument << '\n';
@@ -116,24 +287,41 @@ int main(int argc, char* argv[]) {
     }
 
     if (operation.empty()) {
-        std::cerr << "Usage: cisscanner-agent (--ping|--system-info) [--request-id ID]\n";
+        std::cerr << "Usage: cisscanner-agent (--ping|--system-info|--collect) [options]\n";
+        return 2;
+    }
+    if (operation == "--collect" && (collector.empty() || collector_argument.empty() || !request_id_seen)) {
+        std::cerr << "--collect requires --collector, --argument, and --request-id.\n";
+        return 2;
+    }
+    if (operation != "--collect" && (!collector.empty() || !collector_argument.empty() || !collector_secondary.empty())) {
+        std::cerr << "Collector options require --collect.\n";
         return 2;
     }
 
     std::cout << "{\"protocol_version\":\"" << cisscanner::kProtocolVersion
               << "\",\"agent_version\":\"" << cisscanner::kAgentVersion
               << "\",\"status\":\"ok\",\"operation\":\""
-              << (operation == "--ping" ? "ping" : "system_info")
+              << (operation == "--ping" ? "ping" : operation == "--system-info" ? "system_info" : "collect")
               << "\",\"request_id\":\""
               << cisscanner::json_escape(request_id) << "\"";
 
     if (operation == "--system-info") {
         std::cout << ",\"system\":\"" << os_name()
                   << "\",\"architecture\":\"" << arch_name()
-                  << "\",\"hostname\":\""
-                  << cisscanner::json_escape(host_name()) << "\"";
+                  << "\",\"hostname\":\"" << cisscanner::json_escape(host_name()) << "\""
+                  << ",\"os_id\":\"" << cisscanner::json_escape(os_release_value("ID"))
+                  << "\",\"os_version\":\"" << cisscanner::json_escape(os_release_value("VERSION_ID")) << "\"";
+    } else if (operation == "--collect") {
+        bool collection_ok = false;
+        std::string error;
+        const std::string value = collect_value(collector, collector_argument,
+                                                collector_secondary, collection_ok, error);
+        std::cout << ",\"collector\":\"" << cisscanner::json_escape(collector)
+                  << "\",\"collection_status\":\"" << (collection_ok ? "ok" : "error") << "\"";
+        if (collection_ok) std::cout << ",\"value\":\"" << cisscanner::json_escape(value) << "\"";
+        else std::cout << ",\"error\":\"" << cisscanner::json_escape(error) << "\"";
     }
-
     std::cout << "}\n";
     if (!std::cout) {
         std::cerr << "Failed to write the agent response to standard output.\n";

@@ -1,4 +1,5 @@
 #include "controller_api.hpp"
+#include "assessment_api.hpp"
 #include "input_validation.hpp"
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -28,6 +29,13 @@ struct AppState {
     std::string status = "Enter the target VM and SSH key details.";
     int last_exit_code = -1;
     std::future<int> connection_task;
+    int selected_profile = 0;
+    char rule_pack_path[512] = "";
+    char report_path[512] = "CPlusScanner-assessment.html";
+    std::string assessment_status = "Choose an external rule pack to begin.";
+    bool assessment_running = false;
+    cisscanner::AssessmentResult assessment_result;
+    std::future<cisscanner::AssessmentResult> assessment_task;
 };
 bool non_empty(const char* value) { return value != nullptr && value[0] != '\0'; }
 
@@ -129,38 +137,134 @@ void render_connection(AppState& state) {
     ImGui::TextWrapped("%s", state.status.c_str());
     if (state.last_exit_code >= 0) ImGui::Text("Controller exit code: %d", state.last_exit_code);
 }
-void render_assessment(const AppState& state) {
+void start_assessment(AppState& state) {
+    if (state.connection != ConnectionState::Connected) {
+        state.assessment_status = "Connect to the target before running an assessment.";
+        return;
+    }
+    if (!non_empty(state.rule_pack_path)) {
+        state.assessment_status = "Choose a local rule pack. CIS-derived rules are not bundled with this app.";
+        return;
+    }
+    static const char* profiles[] = {
+        cisscanner::kProfileLevel1Server, cisscanner::kProfileLevel2Server,
+        cisscanner::kProfileLevel1Workstation, cisscanner::kProfileLevel2Workstation
+    };
+    cisscanner::AssessmentRequest request;
+    request.host = state.form.host;
+    request.user = state.form.user;
+    request.identity_file = state.form.identity;
+    request.known_hosts_file = state.form.known_hosts;
+    request.rule_pack_file = state.rule_pack_path;
+    request.profile = profiles[state.selected_profile];
+    if (!parse_bounded_decimal(state.form.port, 1, 65535, request.port) ||
+        !parse_bounded_decimal(state.form.timeout, 1, 300, request.timeout_seconds)) {
+        state.assessment_status = "Enter a valid SSH port and timeout on the Connection tab.";
+        return;
+    }
+    state.assessment_running = true;
+    state.assessment_result = {};
+    state.assessment_status = "Checking target version and collecting read-only evidence...";
+    try {
+        state.assessment_task = std::async(std::launch::async, [request = std::move(request)]() {
+            return cisscanner::run_assessment(request);
+        });
+    } catch (const std::exception& error) {
+        state.assessment_running = false;
+        state.assessment_status = std::string("Could not start assessment: ") + error.what();
+    }
+}
+
+void render_assessment(AppState& state) {
     ImGui::TextUnformatted("CIS ASSESSMENT");
     ImGui::Separator();
-    ImGui::TextWrapped("The benchmark catalogue is present in the repository, but individual licensed benchmark recommendations and tested collection rules have not yet been authored.");
-    ImGui::Spacing();
-    ImGui::BeginDisabled(true);
-    ImGui::SetNextItemWidth(300);
-    static int selected_benchmark = 0;
-    const char* benchmark_options[] = {"Select benchmark after remote inventory"};
-    ImGui::Combo("Benchmark / profile", &selected_benchmark, benchmark_options, IM_ARRAYSIZE(benchmark_options));
-    ImGui::Spacing();
-    ImGui::Button("Run selected CIS assessment", ImVec2(240, 38));
+    ImGui::TextWrapped("Rule packs are loaded from files outside this repository. Each pack targets an exact operating system and version; Ubuntu 22.04 rules are not assumed valid on other releases.");
+    ImGui::TextUnformatted("Assessment option");
+    ImGui::TextDisabled("Ubuntu Linux 22.04 LTS — CIS Benchmark metadata v2.0.0 (external rule pack required)");
+    static const char* profiles[] = {
+        cisscanner::kProfileLevel1Server, cisscanner::kProfileLevel2Server,
+        cisscanner::kProfileLevel1Workstation, cisscanner::kProfileLevel2Workstation
+    };
+    ImGui::SetNextItemWidth(360);
+    ImGui::Combo("Profile", &state.selected_profile, profiles, IM_ARRAYSIZE(profiles));
+    ImGui::TextUnformatted("External rule pack path");
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputTextWithHint("##external_rule_pack", "Path to local .tsv rule pack",
+                             state.rule_pack_path, sizeof(state.rule_pack_path));
+    ImGui::TextDisabled("Read-only collectors only; the rule pack cannot execute arbitrary shell commands.");
+    ImGui::BeginDisabled(state.assessment_running || state.connection != ConnectionState::Connected);
+    if (ImGui::Button("Run assessment", ImVec2(190, 40))) start_assessment(state);
     ImGui::EndDisabled();
+    if (state.connection != ConnectionState::Connected) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("Connect first");
+    }
+    ImGui::TextWrapped("%s", state.assessment_status.c_str());
+    if (!state.assessment_result.completed) return;
     ImGui::Spacing();
-    ImGui::TextUnformatted("CONTROL CATALOGUE");
-    ImGui::Separator();
-    ImGui::TextDisabled("No automated controls are loaded yet.");
-    ImGui::TextWrapped("A real assessment must only show Pass or Fail after collecting and evaluating evidence. Manual, Not Applicable, and Error outcomes will remain distinct; missing evidence will never count as a pass.");
-    if (state.connection != ConnectionState::Connected)
-        ImGui::TextDisabled("Connect to a target before starting an assessment.");
-    else
-        ImGui::TextDisabled("Connection verified. Remote system inventory and CIS rule implementation are the next required steps.");
+    ImGui::Text("Target: %s (%s %s)", state.assessment_result.target_hostname.c_str(),
+                state.assessment_result.target_os.c_str(), state.assessment_result.target_version.c_str());
+    ImGui::TextWrapped("%s", state.assessment_result.message.c_str());
+    ImGui::BeginChild("assessment_findings", ImVec2(0, 235), true);
+    if (ImGui::BeginTable("findings", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
+        ImGui::TableSetupColumn("Rule ID", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+        ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, 95.0f);
+        ImGui::TableSetupColumn("Check and evidence", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableHeadersRow();
+        for (const auto& finding : state.assessment_result.findings) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(finding.id.c_str());
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(cisscanner::assessment_status_name(finding.status));
+            ImGui::TableNextColumn(); ImGui::TextWrapped("%s — %s", finding.title.c_str(), finding.evidence.c_str());
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndChild();
 }
-void render_reporting() {
+
+void render_reporting(AppState& state) {
     ImGui::TextUnformatted("REPORTING");
     ImGui::Separator();
-    ImGui::TextWrapped("PDF export will be enabled after the assessment result model and evidence records are implemented. No placeholder report will be generated.");
-    ImGui::BeginDisabled(true);
-    ImGui::Button("Generate PDF report", ImVec2(190, 38));
+    ImGui::TextWrapped("Save the latest assessment and collected evidence as a standalone HTML report.");
+    ImGui::TextUnformatted("Output file");
+    ImGui::SetNextItemWidth(-1);
+    ImGui::InputText("##report_output", state.report_path, sizeof(state.report_path));
+    ImGui::BeginDisabled(!state.assessment_result.completed);
+    if (ImGui::Button("Save assessment report", ImVec2(230, 42))) {
+        std::string error;
+        if (cisscanner::save_assessment_report_html(state.assessment_result, state.report_path, error))
+            state.assessment_status = "Report saved to " + std::string(state.report_path);
+        else
+            state.assessment_status = error;
+    }
     ImGui::EndDisabled();
+    if (!state.assessment_result.completed)
+        ImGui::TextDisabled("Run an assessment to enable report export.");
+    else
+        ImGui::TextWrapped("%s %s | %s | %s %s %s",
+                           state.assessment_result.pack.benchmark.c_str(),
+                           state.assessment_result.pack.version.c_str(),
+                           state.assessment_result.selected_profile.c_str(),
+                           state.assessment_result.target_hostname.c_str(),
+                           state.assessment_result.target_os.c_str(),
+                           state.assessment_result.target_version.c_str());
+}
+
+void update_assessment_task(AppState& state) {
+    if (!state.assessment_running || !state.assessment_task.valid() ||
+        state.assessment_task.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+    try {
+        state.assessment_result = state.assessment_task.get();
+        state.assessment_status = state.assessment_result.message;
+    } catch (const std::exception& error) {
+        state.assessment_status = std::string("Assessment failed: ") + error.what();
+    } catch (...) {
+        state.assessment_status = "Assessment failed with an unknown exception.";
+    }
+    state.assessment_running = false;
 }
 void render_ui(AppState& state) {
+    update_assessment_task(state);
     if (state.connection == ConnectionState::Connecting && state.connection_task.valid() &&
         state.connection_task.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
         try {
@@ -197,7 +301,7 @@ void render_ui(AppState& state) {
     if (ImGui::BeginTabBar("main_tabs")) {
         if (ImGui::BeginTabItem("Connection")) { render_connection(state); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("CIS Assessment")) { render_assessment(state); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Report")) { render_reporting(); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Report")) { render_reporting(state); ImGui::EndTabItem(); }
         ImGui::EndTabBar();
     }
     ImGui::End();
@@ -286,6 +390,7 @@ int main(int, char**) {
         SDL_RenderPresent(renderer);
     }
     if (state.connection_task.valid()) state.connection_task.wait();
+    if (state.assessment_task.valid()) state.assessment_task.wait();
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

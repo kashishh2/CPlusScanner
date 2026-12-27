@@ -1,0 +1,8 @@
+CPLUSSCANNER_RULEPACK	1
+benchmark	Local Linux inventory demo (not a CIS rule pack)
+version	1
+target	ubuntu	22.04
+rule	DEMO-001	Confirm release metadata exists	Level 1 - Server	file_exists	/etc/os-release		equals	present	automated
+rule	DEMO-002	Confirm release metadata exists	Level 2 - Server	file_exists	/etc/os-release		equals	present	automated
+rule	DEMO-003	Confirm release metadata exists	Level 1 - Workstation	file_exists	/etc/os-release		equals	present	automated
+rule	DEMO-004	Confirm release metadata exists	Level 2 - Workstation	file_exists	/etc/os-release		equals	present	automated

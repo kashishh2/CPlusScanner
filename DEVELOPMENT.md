@@ -11,9 +11,9 @@ Review [TEST_PLAN.md](TEST_PLAN.md) before building. It covers input validation,
 - Native C++ desktop window using Dear ImGui and SDL3.
 - Target connection form: host/IP, SSH username, private-key path, port, timeout, and optional known_hosts path.
 - Non-blocking connection action that reuses the existing hardened controller implementation in-process.
-- CIS Assessment and Report screens are present but disabled until real benchmark rules, evidence collection, and result models exist.
+- CIS Assessment and Report screens load external rule packs, collect allowlisted Linux evidence over SSH, and export HTML reports.
 
-**Important:** The current repository contains CIS benchmark catalogue metadata, not detailed recommendation content or validated collectors. The GUI does not claim to run CIS assessments yet and does not fabricate Pass/Fail results. A successful connection currently verifies only the SSH agent ping.
+**Important:** The repository does not contain CIS benchmark recommendation text or CIS-derived rules. A local external rule pack is required. The engine checks the target OS and version exactly and refuses to run a pack on a nonmatching release. The built-in example is generic and is not a CIS pack. A connection verifies only the SSH agent ping; a later rule-pack run evaluates only the controls in that supplied pack.
 
 ## Prerequisites before compiling
 
@@ -118,6 +118,10 @@ Launch CPlusScanner and enter the target host/IP, SSH username, private-key path
 Click **Connect to target**. A successful result means the existing protocol-v1 agent ping succeeded. It does not mean a CIS assessment has run.
 
 Do not bypass host-key verification or treat ssh-keyscan output as trusted without independently verifying the fingerprint. See [CONNECTION.md](CONNECTION.md) for the complete SSH setup procedure.
+
+## External rule packs and reports
+
+See [RULE_PACK_FORMAT.md](RULE_PACK_FORMAT.md) for the TSV schema, supported profile names, fixed collectors, and generic example pack. Do not put benchmark content or derived rules in the public repository unless their terms allow public distribution. The app saves an HTML report to the path entered on the Report tab; report content is escaped before writing.
 
 ## Build dependency behavior
 

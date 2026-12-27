@@ -7,17 +7,17 @@ This is the authoritative setup guide for the current Part 1 implementation. It 
 
 The host and target may use different operating systems. Build the controller natively for the host OS and the agent natively for the target VM OS and CPU architecture. Binaries are not portable between operating systems.
 
-> **Scope:** Part 1 verifies SSH connectivity and the agent's protocol-v1 ping response. It does not run CIS checks, perform remote inventory through the controller, change VM configuration, or remediate anything.
+> **Scope:** Connection setup verifies SSH and the agent ping. Assessment is a separate, explicit operation using an external rule pack and fixed read-only Linux collectors. No configuration is changed or remediated.
 
 ## 1. Architecture
 
 1. The controller starts on the operator's host and invokes the local OpenSSH client.
 2. OpenSSH authenticates to the VM with a private key and validates the VM host key.
-3. The VM's SSH server launches the short-lived cisscanner-agent --ping --request-id ... process.
+3. The VM's SSH server launches the short-lived cisscanner-agent for ping, system information, or one allowlisted evidence collector.
 4. The agent writes one JSON response to stdout and exits.
 5. The controller validates the exact response, protocol version, agent version, operation, and request ID.
 
-The agent is not a daemon or network listener. No inbound agent port is required; only SSH needs to be reachable. The current agent operations do not require root or Administrator privileges.
+The agent is not a daemon or network listener. No inbound agent port is required; only SSH needs to be reachable. Current collectors return scalar read-only evidence and do not require root privileges.
 
 ## 2. Platform support matrix
 
@@ -53,7 +53,7 @@ All target operating systems require:
 - A target-native cisscanner-agent executable installed in a directory on that account's PATH.
 - Execute permission for that account.
 
-The agent requires no listening port, persistent service, or elevated privilege for the current ping/system-info operations.
+The agent requires no listening port, persistent service, or elevated privilege for ping, system inventory, and the current Linux collectors. Some evidence may be unavailable to the SSH account and will be reported as Error rather than Pass.
 
 ### 3.3 Network
 
@@ -379,7 +379,7 @@ The controller enforces batch public-key authentication, disables password and k
 Expected successful output:
 
 ~~~text
-Connection successful. Protocol 1, agent 0.1.0, request req-...
+Connection successful. Protocol 1, agent 0.2.0, request req-...
 ~~~
 
 ## 8. Troubleshooting
@@ -428,19 +428,21 @@ These safeguards reduce hangs and uncontrolled failures. They cannot guarantee r
 - The workflow is manual-dispatch-only to avoid automatically starting paid jobs on commits. Do not dispatch it without explicit user approval.
 - The workflow's CTest stage includes local agent ping/system-info tests and invalid-argument tests. It does **not** run real SSH sessions against provisioned VMs.
 - Real end-to-end SSH testing on target VMs remains outstanding.
-- The controller currently validates ping only. Agent --system-info can be run locally but is not yet requested/consumed by the controller.
-- Deployment, key provisioning, retry policy, persistent structured logs, remote inventory, CIS evaluation, privileged collection, remediation, and configuration writes are not implemented.
+- The controller verifies target OS ID and version before a scan and runs only collectors named by a local rule pack. Rule packs are not bundled.
+- Initial Linux collectors are file existence, file mode, sysctl value, dpkg package state, and mount option. Windows/macOS collectors are not implemented.
+- The assessment engine has unit coverage for rule-pack parsing and HTML escaping, but no real SSH scan has been tested against a VM.
+- The UI exposes four Ubuntu 22.04 profiles. An external rule pack must include rules for the selected profile and must match the connected OS/version exactly.
+- CIS-derived rules, PDF content, PDF output, privileged collection, remediation, and configuration writes are not included.
 - Start with one host, one VM, a standard account, a trusted private network, and a verified host key.
 
-## 11. Part 2 entry point
+## 11. Next validation steps
 
-After Test 1 succeeds, begin Part 2 with remote system inventory:
+Before using a real assessment, install the updated target agent and run these checks:
 
-1. Add a controller operation that requests --system-info over SSH.
-2. Parse JSON structurally instead of relying on exact string comparison as the response grows.
-3. Validate protocol version, agent version, request ID, OS family, architecture, and hostname.
-4. Add OS release/version information (Debian release, macOS version, Windows product/build).
-5. Define explicit unsupported-platform and partial-inventory error states.
-6. Add integration tests using disposable Debian, macOS (where available), and Windows VMs before implementing CIS collectors.
+1. Verify `--system-info` reports the exact Ubuntu ID and version.
+2. Test each collector against known states on an authorized disposable Ubuntu VM.
+3. Exercise an external rule pack with both matching and mismatched target versions.
+4. Review the generated HTML report for expected outcomes and evidence.
+5. Add further collector types only with deterministic tests and clear evidence limits.
 
 For the full project state and next-chat handoff, read CAPTAINS_LOG_PART_1.md.

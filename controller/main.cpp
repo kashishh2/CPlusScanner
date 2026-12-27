@@ -1,4 +1,5 @@
 #include "protocol.hpp"
+#include "assessment_api.hpp"
 
 #include <chrono>
 #include <algorithm>
@@ -402,7 +403,193 @@ bool valid_ping_response(const std::string& response,
         "\"request_id\":\"" + request_id + "\"}";
     return response == expected + "\n" || response == expected + "\r\n";
 }
+
+std::vector<std::string> build_ssh_arguments(const Options& options,
+                                             const std::vector<std::string>& remote_arguments) {
+    std::vector<std::string> arguments = {
+        "-F", "none", "-T", "-i", options.identity_file, "-p", std::to_string(options.port),
+        "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+        "-o", "StrictHostKeyChecking=yes", "-o", "PasswordAuthentication=no",
+        "-o", "KbdInteractiveAuthentication=no", "-o", "PreferredAuthentications=publickey",
+        "-o", "ConnectTimeout=" + std::to_string(options.timeout_seconds),
+        "-o", "ConnectionAttempts=1", "-o", "ServerAliveInterval=5",
+        "-o", "ServerAliveCountMax=2", "-o", "TCPKeepAlive=yes",
+        "-o", "RequestTTY=no", "-o", "ClearAllForwardings=yes",
+        "-o", "ControlMaster=no", "-o", "ControlPath=none"
+    };
+    if (!options.known_hosts_file.empty()) {
+        arguments.push_back("-o");
+        arguments.push_back("UserKnownHostsFile=" + options.known_hosts_file);
+    }
+    arguments.push_back(options.user + "@" + options.host);
+    arguments.insert(arguments.end(), remote_arguments.begin(), remote_arguments.end());
+    return arguments;
+}
+
+bool json_string_field(const std::string& json, const std::string& key, std::string& value) {
+    const std::string needle = "\"" + key + "\"";
+    std::size_t position = json.find(needle);
+    if (position == std::string::npos) return false;
+    position = json.find(':', position + needle.size());
+    if (position == std::string::npos) return false;
+    ++position;
+    while (position < json.size() && (json[position] == ' ' || json[position] == '\t')) ++position;
+    if (position >= json.size() || json[position++] != '"') return false;
+    value.clear();
+    while (position < json.size()) {
+        const char c = json[position++];
+        if (c == '"') return true;
+        if (c != '\\') { value += c; continue; }
+        if (position >= json.size()) return false;
+        const char escaped = json[position++];
+        switch (escaped) {
+            case '"': value += '"'; break;
+            case '\\': value += '\\'; break;
+            case '/': value += '/'; break;
+            case 'b': value += '\b'; break;
+            case 'f': value += '\f'; break;
+            case 'n': value += '\n'; break;
+            case 'r': value += '\r'; break;
+            case 't': value += '\t'; break;
+            default: return false;
+        }
+    }
+    return false;
+}
+
+bool validate_agent_response(const std::string& response,
+                             const std::string& operation,
+                             const std::string& request_id) {
+    std::size_t end = response.size();
+    while (end > 0 && (response[end - 1] == '\n' || response[end - 1] == '\r')) --end;
+    if (end < 2 || response[0] != '{' || response[end - 1] != '}' ||
+        response.find('\n') < end || response.find('\r') < end) return false;
+    std::string protocol, agent_version, status, received_operation, received_id;
+    return json_string_field(response, "protocol_version", protocol) &&
+           protocol == cisscanner::kProtocolVersion &&
+           json_string_field(response, "agent_version", agent_version) && agent_version == cisscanner::kAgentVersion &&
+           json_string_field(response, "status", status) && status == "ok" &&
+           json_string_field(response, "operation", received_operation) && received_operation == operation &&
+           json_string_field(response, "request_id", received_id) && received_id == request_id;
+}
 } // namespace
+
+cisscanner::AssessmentResult cisscanner::run_assessment(const AssessmentRequest& request) {
+    AssessmentResult result;
+    result.selected_profile = request.profile;
+    std::string error;
+    if (!load_rule_pack(request.rule_pack_file, result.pack, error)) {
+        result.message = error;
+        return result;
+    }
+    if (request.host.empty() || request.user.empty() || request.identity_file.empty() ||
+        request.port < 1 || request.port > 65535 || request.timeout_seconds < 1 ||
+        request.timeout_seconds > 300 || request.profile.empty()) {
+        result.message = "Connection settings or selected profile are invalid.";
+        return result;
+    }
+    std::vector<const AssessmentRule*> selected_rules;
+    for (const auto& rule : result.pack.rules) {
+        if (rule.profile == request.profile) selected_rules.push_back(&rule);
+    }
+    if (selected_rules.empty()) {
+        result.message = "The external rule pack has no rules for the selected profile.";
+        return result;
+    }
+
+    Options options;
+    options.host = request.host;
+    options.user = request.user;
+    options.identity_file = request.identity_file;
+    options.known_hosts_file = request.known_hosts_file;
+    options.port = request.port;
+    options.timeout_seconds = request.timeout_seconds;
+    if (!valid_host(options.host) || !valid_user(options.user)) {
+        result.message = "Host or SSH username contains unsupported characters.";
+        return result;
+    }
+
+    const std::string info_request = make_request_id();
+    std::string response;
+    if (!run_ssh(build_ssh_arguments(options, {"cisscanner-agent", "--system-info",
+                                               "--request-id", info_request}),
+                 options.timeout_seconds + 5, response) ||
+        !validate_agent_response(response, "system_info", info_request) ||
+        !json_string_field(response, "os_id", result.target_os) ||
+        !json_string_field(response, "os_version", result.target_version) ||
+        !json_string_field(response, "hostname", result.target_hostname)) {
+        result.message = "Could not verify the target OS and version; assessment was not started.";
+        return result;
+    }
+    if (result.target_os != result.pack.target_os || result.target_version != result.pack.target_version) {
+        result.message = "Rule pack targets " + result.pack.target_os + " " + result.pack.target_version +
+                         "; connected target is " + result.target_os + " " + result.target_version +
+                         ". No rules were run.";
+        for (const auto* rule : selected_rules) {
+            result.findings.push_back({rule->id, rule->title, AssessmentStatus::NotEvaluated,
+                                       "Target OS/version does not exactly match the rule pack."});
+        }
+        return result;
+    }
+
+    bool transport_failed = false;
+    for (const auto* rule : selected_rules) {
+        if (!rule->automated) {
+            result.findings.push_back({rule->id, rule->title, AssessmentStatus::Manual,
+                                       "This rule pack marks the check as manual; no automated collection was attempted."});
+            continue;
+        }
+        if (transport_failed) {
+            result.findings.push_back({rule->id, rule->title, AssessmentStatus::NotEvaluated,
+                                       "Not attempted after an earlier SSH collection failure."});
+            continue;
+        }
+        const std::string request_id = make_request_id();
+        std::vector<std::string> remote = {"cisscanner-agent", "--collect", "--collector", rule->collector,
+                                           "--argument", rule->argument};
+        if (!rule->secondary_argument.empty()) {
+            remote.push_back("--secondary-argument");
+            remote.push_back(rule->secondary_argument);
+        }
+        remote.push_back("--request-id");
+        remote.push_back(request_id);
+        if (!run_ssh(build_ssh_arguments(options, remote), options.timeout_seconds + 5, response)) {
+            result.findings.push_back({rule->id, rule->title, AssessmentStatus::Error,
+                                       "SSH evidence collection failed; inspect controller diagnostics."});
+            transport_failed = true;
+            continue;
+        }
+        std::string collector, collection_status, observed, collection_error;
+        if (!validate_agent_response(response, "collect", request_id) ||
+            !json_string_field(response, "collector", collector) || collector != rule->collector ||
+            !json_string_field(response, "collection_status", collection_status)) {
+            result.findings.push_back({rule->id, rule->title, AssessmentStatus::Error,
+                                       "Agent response did not match the expected collection protocol."});
+            continue;
+        }
+        if (collection_status != "ok") {
+            json_string_field(response, "error", collection_error);
+            result.findings.push_back({rule->id, rule->title, AssessmentStatus::Error,
+                                       collection_error.empty() ? "Agent could not collect the requested evidence." : collection_error});
+            continue;
+        }
+        if (!json_string_field(response, "value", observed)) {
+            result.findings.push_back({rule->id, rule->title, AssessmentStatus::Error,
+                                       "Agent response omitted the collected evidence value."});
+            continue;
+        }
+        const bool matches = rule->operation == "equals" ? observed == rule->expected
+                                                          : observed != rule->expected;
+        result.findings.push_back({rule->id, rule->title,
+                                   matches ? AssessmentStatus::Pass : AssessmentStatus::Fail,
+                                   rule->collector + "(" + rule->argument + ") = " + observed});
+    }
+    result.completed = true;
+    result.message = transport_failed
+        ? "Assessment finished with an SSH collection error; some checks were not evaluated."
+        : "Assessment finished. Review Manual, Not evaluated, and Error findings separately.";
+    return result;
+}
 
 int run_controller(int argc, char** argv) {
     Options options;

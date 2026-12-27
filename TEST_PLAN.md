@@ -1,10 +1,10 @@
 # CPlusScanner — Manual Dry-Run Test Plan
 
-**Purpose:** review and execute the first desktop UI/SSH milestone before enabling CIS assessment functionality.
+**Purpose:** review and execute the desktop UI, SSH, and external rule-pack assessment foundation.
 
 ## Scope
 
-This milestone provides a desktop UI and an SSH agent ping only. It does not execute CIS Benchmark controls, collect remote system inventory, or generate PDF reports. CIS Assessment and Report actions must remain disabled until their underlying implementations and evidence models exist.
+The app can run operator-supplied rule packs through fixed read-only Linux collectors. It does not bundle CIS recommendations or CIS-derived rules. A rule pack must match the target OS/version exactly. HTML reports are supported; PDF reports are not.
 
 ## A. Static review and build
 
@@ -49,6 +49,11 @@ This milestone provides a desktop UI and an SSH agent ping only. It does not exe
 | U-06 | Close while connection is active | Shutdown waits for bounded SSH operation; assess whether the delay is acceptable. |
 | U-07 | Backend initialization fails | Any already-initialized backend and SDL resources are shut down cleanly. |
 | U-08 | Launch on a high-DPI display and resize the window | Text, controls, and pointer hit targets stay aligned and readable; all connection fields accept keyboard input. |
+| U-09 | Open CIS Assessment | Ubuntu 22.04 metadata option and all four server/workstation profiles are visible; external rule pack path is required. |
+| U-10 | Run with no pack or no connection | Scan does not start; the UI shows an actionable message. |
+| U-11 | Run with a pack for another OS version | No collector runs; findings are Not evaluated with an exact version mismatch. |
+| U-12 | Run a matching external rule pack | UI shows captured scalar evidence and distinct Pass, Fail, Manual, Not evaluated, and Error outcomes. |
+| U-13 | Export a completed assessment | HTML report contains pack metadata, target details, outcomes, and escaped evidence. |
 
 ## D. SSH and protocol
 
@@ -73,11 +78,12 @@ Only test against VMs you own or are authorized to assess. Verify host-key finge
 
 | ID | Test | Expected result |
 |---|---|---|
-| A-01 | Open CIS Assessment with current repository | No fabricated control rows or Pass/Fail results. |
-| A-02 | Attempt to start assessment | Action remains disabled; no remote command sent. |
-| A-03 | Open Report | PDF export remains disabled; no fabricated report created. |
-| A-04 | Future rule has missing evidence | Never interpreted as Pass. |
-| A-05 | Future result statuses | Pass, Fail, Manual, Not Applicable and Error/Not Evaluated remain distinct. |
+| A-01 | Use the generic demo pack | Report identifies it as a local demo, not a CIS assessment. |
+| A-02 | Rule pack requests an unknown collector or shell operation | Reject the pack before SSH starts. |
+| A-03 | Automated collector fails | Record Error; do not infer Pass. |
+| A-04 | Rule is marked manual | Record Manual and do not run a collector. |
+| A-05 | Target version does not match pack metadata | Mark findings Not evaluated and run no check. |
+| A-06 | Export report containing markup in rule title/evidence | Escape HTML content; do not execute embedded markup. |
 
 ## F. Security regression checks
 
@@ -86,12 +92,13 @@ Only test against VMs you own or are authorized to assess. Verify host-key finge
 - Password and keyboard-interactive authentication remain disabled.
 - No agent forwarding, port forwarding, TTY or SSH multiplexing is enabled.
 - The controller uses a fixed agent operation, not user-supplied remote shell text.
+- Rule packs can select only fixed collectors and validated scalar arguments; arbitrary shell commands are rejected.
 - The target agent remains read-only and does not modify system configuration.
 - Private key contents are never read into the UI or logged.
 - Missing or unsupported evidence cannot be reported as compliant.
 
 ## Automated coverage
 
-CTest includes agent ping, agent system-info, agent invalid-argument rejection, controller missing-argument rejection, controller invalid-port rejection, controller option-like-host rejection, and strict decimal input validation.
+CTest includes agent ping, agent system-info, agent invalid-argument rejection, controller missing-argument rejection, controller invalid-port rejection, controller option-like-host rejection, strict decimal input validation, and assessment rule-pack/report checks.
 
 Automated checks also cover duplicate agent operations/request IDs, malformed CLI port, out-of-range timeout, and duplicate controller host options. Automated checks do not replace the real-VM SSH cases in section D.

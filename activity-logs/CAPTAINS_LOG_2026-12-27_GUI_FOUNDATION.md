@@ -177,3 +177,14 @@ When continuing this repository:
 - Verification: CMake configured a macOS ARM64 Release GUI build in a workspace copy using the repository's cached SDL3 and Dear ImGui sources; all targets, including `cisscanner`, compiled successfully. All 12 existing CTest checks passed.
 - Not verified: the app could not be opened through the available desktop-control bridge, so the updated live rendering and keyboard/mouse interaction have not been manually confirmed. No GitHub Actions workflow was run.
 - The repository's `imgui.ini` was already untracked and was left unchanged.
+
+## 10. External assessment engine follow-up — 2026-12-27
+
+- The project owner selected the Ubuntu 22.04 profile set (Level 1/2 Server and Workstation) and requested a generic engine with CIS-derived rules kept external.
+- Added a local TSV rule-pack loader with exact OS/version matching, explicit profiles, automated/manual rule types, bounded size/counts, and an allowlist of read-only Linux collectors: file existence, file mode, sysctl values, dpkg package state, and mount options. Remote rule packs cannot specify shell commands.
+- The target agent now returns Ubuntu ID/version and exposes these collectors. Agent version is 0.2.0; old agents must be rebuilt/reinstalled for scan support.
+- The UI lists Ubuntu 22.04 LTS and all four profile choices, accepts an external rule-pack path, runs the assessment asynchronously, displays evidence/outcomes, and saves an escaped HTML report. The report is not a CIS certification claim.
+- Added an explicitly non-CIS demo pack, rule-pack format documentation, and assessment parser/report tests. The benchmark PDF and CIS-derived rules remain outside this public repo.
+- Verification: macOS ARM64 Release GUI and all associated targets built in a workspace copy with cached SDL3/ImGui sources. All 14 CTest checks passed. No GitHub Actions were run.
+- Not verified: no real Ubuntu VM or SSH scan was available. The local macOS environment cannot exercise Linux collectors end-to-end. Cross-platform Windows/Linux builds and live UI behavior remain unverified.
+- The existing untracked `imgui.ini` was not staged or changed.
