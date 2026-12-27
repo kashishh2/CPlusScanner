@@ -14,7 +14,7 @@ execute_process(
 
 if(NOT "${actual_exit_code}" STREQUAL "${EXPECTED_EXIT_CODE}")
     message(FATAL_ERROR
-        "Expected exit code ${EXPECTED_EXIT_CODE}, got '${actual_exit_code}'.\\n"
-        "stdout: ${captured_stdout}\\n"
+        "Expected exit code ${EXPECTED_EXIT_CODE}, got '${actual_exit_code}'.\n"
+        "stdout: ${captured_stdout}\n"
         "stderr: ${captured_stderr}")
 endif()

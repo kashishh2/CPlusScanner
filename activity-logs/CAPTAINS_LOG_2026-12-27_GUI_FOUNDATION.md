@@ -119,7 +119,7 @@ The project owner requested a manual source-logic/syntax review before downloadi
 - GUI port/timeout parsing previously used sscanf, which accepts numeric prefixes such as "22x" and has unsafe overflow behavior for oversized text. Replaced with strict std::from_chars parsing and added a shared validation helper.
 - GUI worker previously allowed exceptions from run_controller or std::async to escape the GUI flow. Added worker and task-start exception boundaries, plus guarded future retrieval.
 - Partial Dear ImGui backend initialization previously did not shut down the SDL3 platform backend if renderer initialization failed. Added explicit cleanup.
-- Added CTest input validation cases and controller invalid-argument cases.
+- Added CTest input validation cases, agent response-pattern checks, and controller invalid-argument checks that assert the exact expected exit code.
 
 ### Manual test plan
 See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment/report safety and security regression cases.
@@ -144,4 +144,4 @@ When continuing this repository:
 9. Keep all work in C++17, Dear ImGui, and SDL3 unless the project owner approves a change.
 10. Update the Captain's Log at the end of each work session with commits, CI, tested platforms, limitations, and next steps.
 
-**Do not mark this milestone validated until the new CI build succeeds.**
+**Do not mark this milestone validated until the new CI build succeeds and the manual real-VM checks are completed.**

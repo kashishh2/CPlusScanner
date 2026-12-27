@@ -2,6 +2,10 @@
 
 This guide covers the current GUI development build. It does not describe installers or release packaging.
 
+## Test plan
+
+Review [TEST_PLAN.md](TEST_PLAN.md) before building. It covers input validation, UI lifecycle, SSH failure modes, protocol checks, and security regression cases.
+
 ## Current milestone
 
 - Native C++ desktop window using Dear ImGui and SDL3.
