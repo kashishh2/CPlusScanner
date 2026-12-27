@@ -86,3 +86,27 @@ add_test(NAME controller_rejects_option_like_host
           "-DEXPECTED_EXIT_CODE=2"
           "-DARGUMENTS=--host;--bad;--user;scanner;--identity;dummy"
           -P "${_expect_exit_script}")
+
+add_test(NAME agent_rejects_duplicate_operation
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-agent>"
+          "-DEXPECTED_EXIT_CODE=2" "-DARGUMENTS=--ping;--system-info" -P "${_expect_exit_script}")
+add_test(NAME agent_rejects_duplicate_request_id
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-agent>"
+          "-DEXPECTED_EXIT_CODE=2"
+          "-DARGUMENTS=--ping;--request-id;first;--request-id;second"
+          -P "${_expect_exit_script}")
+add_test(NAME controller_rejects_malformed_port
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-controller>"
+          "-DEXPECTED_EXIT_CODE=2"
+          "-DARGUMENTS=--host;127.0.0.1;--user;scanner;--identity;dummy;--port;22x"
+          -P "${_expect_exit_script}")
+add_test(NAME controller_rejects_invalid_timeout
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-controller>"
+          "-DEXPECTED_EXIT_CODE=2"
+          "-DARGUMENTS=--host;127.0.0.1;--user;scanner;--identity;dummy;--timeout;301"
+          -P "${_expect_exit_script}")
+add_test(NAME controller_rejects_duplicate_host
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-controller>"
+          "-DEXPECTED_EXIT_CODE=2"
+          "-DARGUMENTS=--host;127.0.0.1;--host;localhost;--user;scanner;--identity;dummy"
+          -P "${_expect_exit_script}")

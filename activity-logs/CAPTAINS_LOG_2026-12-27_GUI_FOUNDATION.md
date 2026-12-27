@@ -119,7 +119,7 @@ The project owner requested a manual source-logic/syntax review before downloadi
 - GUI port/timeout parsing previously used sscanf, which accepts numeric prefixes such as "22x" and has unsafe overflow behavior for oversized text. Replaced with strict std::from_chars parsing and added a shared validation helper.
 - GUI worker previously allowed exceptions from run_controller or std::async to escape the GUI flow. Added worker and task-start exception boundaries, plus guarded future retrieval.
 - Partial Dear ImGui backend initialization previously did not shut down the SDL3 platform backend if renderer initialization failed. Added explicit cleanup.
-- Added CTest input validation cases, agent response-pattern checks, and controller invalid-argument checks that assert the exact expected exit code.
+- Added CTest input validation cases, agent response-pattern checks, and controller invalid-argument checks that assert the exact expected exit code. A second review iteration expanded the negative CLI matrix to cover malformed port text, out-of-range timeout, duplicate host options, duplicate agent operations, and duplicate request IDs.
 
 ### Manual test plan
 See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment/report safety and security regression cases.
@@ -129,6 +129,11 @@ See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment
 - UI shows a generic failure message; detailed controller diagnostics are currently written to stderr and may not be visible in a GUI-first launch.
 - The current application is a development executable, not a packaged installer or signed platform app.
 - No CIS assessment, remote inventory, or PDF report is implemented.
+
+### Second iteration — negative CLI-path coverage
+- Added five exact-exit-code CTest cases for malformed port input, timeout above the supported maximum, duplicate controller host option, duplicate agent operation, and duplicate agent request ID.
+- Expanded TEST_PLAN.md with the corresponding manual/automated coverage references.
+- These are source-level changes only until the new GitHub Actions matrix completes; no local compiler, GUI, SSH, or VM execution is claimed.
 
 ## 8. Next ChatGPT instructions
 

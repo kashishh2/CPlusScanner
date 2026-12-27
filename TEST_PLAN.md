@@ -28,6 +28,8 @@ This milestone provides a desktop UI and an SSH agent ping only. It does not exe
 | I-05 | Timeout 1 and 300 | Accept. |
 | I-06 | Timeout 0 or 301 | Reject. |
 | I-07 | Port "22x", "+22", "-1", whitespace or oversized integer | Reject; no partial parse or overflow. |
+| I-10 | CLI timeout 301 or malformed port "22x" | Reject with exit code 2 before SSH starts. |
+| I-11 | Duplicate host option or duplicate agent operation/request ID | Reject with exit code 2; do not silently accept the last value. |
 | I-08 | No known_hosts override | Use OpenSSH default known_hosts. |
 | I-09 | Explicit known_hosts path | Pass the supplied path to controller. |
 
@@ -86,4 +88,4 @@ Only test against VMs you own or are authorized to assess. Verify host-key finge
 
 CTest includes agent ping, agent system-info, agent invalid-argument rejection, controller missing-argument rejection, controller invalid-port rejection, controller option-like-host rejection, and strict decimal input validation.
 
-Automated checks do not replace the real-VM SSH cases in section D.
+Automated checks also cover duplicate agent operations/request IDs, malformed CLI port, out-of-range timeout, and duplicate controller host options. Automated checks do not replace the real-VM SSH cases in section D.
