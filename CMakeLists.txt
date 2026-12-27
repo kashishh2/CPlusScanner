@@ -1,62 +1,94 @@
 cmake_minimum_required(VERSION 3.20)
 project(CPlusScanner VERSION 0.2.0 LANGUAGES CXX)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(CPLUSSCANNER_BUILD_GUI "Build the SDL3/Dear ImGui desktop application" ON)
+
 find_package(Threads REQUIRED)
-include(FetchContent)
+
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
-set(SDL_SHARED OFF CACHE BOOL "Build SDL3 statically" FORCE)
-set(SDL_STATIC ON CACHE BOOL "Build SDL3 statically" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "Disable SDL3 tests" FORCE)
-set(SDL_EXAMPLES OFF CACHE BOOL "Disable SDL3 examples" FORCE)
-set(SDL_TEST_LIBRARY OFF CACHE BOOL "Disable SDL3 test library" FORCE)
-set(SDL_INSTALL OFF CACHE BOOL "Disable SDL3 install targets" FORCE)
-FetchContent_Declare(SDL3
-  GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-  GIT_TAG release-3.2.10
-  GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(SDL3)
-FetchContent_Declare(imgui
-  GIT_REPOSITORY https://github.com/ocornut/imgui.git
-  GIT_TAG v1.91.9b
-  GIT_SHALLOW TRUE)
-FetchContent_GetProperties(imgui)
-if(NOT imgui_POPULATED)
-  FetchContent_Populate(imgui)
-endif()
-add_library(cisscanner-imgui STATIC
-  ${imgui_SOURCE_DIR}/imgui.cpp
-  ${imgui_SOURCE_DIR}/imgui_draw.cpp
-  ${imgui_SOURCE_DIR}/imgui_tables.cpp
-  ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-  ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
-target_include_directories(cisscanner-imgui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
-target_link_libraries(cisscanner-imgui PUBLIC SDL3::SDL3)
+
 add_executable(cisscanner-agent agent/main.cpp)
 target_include_directories(cisscanner-agent PRIVATE include)
+
 add_executable(cisscanner-controller controller/main.cpp)
 target_include_directories(cisscanner-controller PRIVATE include)
 target_link_libraries(cisscanner-controller PRIVATE Threads::Threads)
+
 add_library(cisscanner-controller-core STATIC controller/main.cpp)
 target_include_directories(cisscanner-controller-core PUBLIC include)
 target_compile_definitions(cisscanner-controller-core PRIVATE CPLUSSCANNER_NO_MAIN)
 target_link_libraries(cisscanner-controller-core PUBLIC Threads::Threads)
-add_executable(cisscanner ui/main.cpp)
-target_include_directories(cisscanner PRIVATE include)
-target_link_libraries(cisscanner PRIVATE cisscanner-controller-core cisscanner-imgui SDL3::SDL3 Threads::Threads)
+
+if(CPLUSSCANNER_BUILD_GUI)
+  include(FetchContent)
+
+  set(SDL_SHARED OFF CACHE BOOL "Build SDL3 statically" FORCE)
+  set(SDL_STATIC ON CACHE BOOL "Build SDL3 statically" FORCE)
+  set(SDL_TESTS OFF CACHE BOOL "Disable SDL3 tests" FORCE)
+  set(SDL_EXAMPLES OFF CACHE BOOL "Disable SDL3 examples" FORCE)
+  set(SDL_TEST_LIBRARY OFF CACHE BOOL "Disable SDL3 test library" FORCE)
+  set(SDL_INSTALL OFF CACHE BOOL "Disable SDL3 install targets" FORCE)
+
+  FetchContent_Declare(SDL3
+    GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+    GIT_TAG release-3.2.10
+    GIT_SHALLOW TRUE)
+  FetchContent_MakeAvailable(SDL3)
+
+  FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.91.9b
+    GIT_SHALLOW TRUE)
+  FetchContent_GetProperties(imgui)
+  if(NOT imgui_POPULATED)
+    FetchContent_Populate(imgui)
+  endif()
+
+  add_library(cisscanner-imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+  target_include_directories(cisscanner-imgui PUBLIC
+    ${imgui_SOURCE_DIR}
+    ${imgui_SOURCE_DIR}/backends)
+  target_link_libraries(cisscanner-imgui PUBLIC SDL3::SDL3)
+
+  add_executable(cisscanner ui/main.cpp)
+  target_include_directories(cisscanner PRIVATE include)
+  target_link_libraries(cisscanner PRIVATE
+    cisscanner-controller-core
+    cisscanner-imgui
+    SDL3::SDL3
+    Threads::Threads)
+endif()
+
 if(MSVC)
-  foreach(target cisscanner-agent cisscanner-controller cisscanner-controller-core cisscanner-imgui cisscanner)
+  set(_project_targets cisscanner-agent cisscanner-controller cisscanner-controller-core)
+  if(CPLUSSCANNER_BUILD_GUI)
+    list(APPEND _project_targets cisscanner-imgui cisscanner)
+  endif()
+  foreach(target IN LISTS _project_targets)
     target_compile_options(${target} PRIVATE /W4 /permissive-)
   endforeach()
 else()
-  foreach(target cisscanner-agent cisscanner-controller cisscanner-controller-core cisscanner-imgui cisscanner)
+  set(_project_targets cisscanner-agent cisscanner-controller cisscanner-controller-core)
+  if(CPLUSSCANNER_BUILD_GUI)
+    list(APPEND _project_targets cisscanner-imgui cisscanner)
+  endif()
+  foreach(target IN LISTS _project_targets)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
   endforeach()
 endif()
+
 add_executable(cisscanner-validation-tests tests/input_validation.cpp)
 target_include_directories(cisscanner-validation-tests PRIVATE include)
 

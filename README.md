@@ -25,7 +25,8 @@ The project currently includes:
 - C++17
 - Dear ImGui
 - SDL3 windowing and SDL renderer backend
-- CMake FetchContent for pinned dependency source revisions
+- CMake FetchContent for SDL3 and Dear ImGui release tags (GUI build only)
+- `CPLUSSCANNER_BUILD_GUI=OFF` for headless agent/controller builds without SDL3 or Dear ImGui
 
 The UI and controller code are built into the CPlusScanner executable. The existing cisscanner-controller CLI remains available for diagnostics and scripted use.
 

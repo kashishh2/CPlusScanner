@@ -30,7 +30,7 @@ clang++ --version
 cmake --version
 ~~~
 
-SDL3 and Dear ImGui are downloaded automatically by CMake during the first configure, so internet access is required unless the dependencies are already cached.
+With the default CPLUSSCANNER_BUILD_GUI=ON setting, SDL3 and Dear ImGui are downloaded automatically by CMake during the first configure, so internet access is required unless the dependencies are already cached. Set CPLUSSCANNER_BUILD_GUI=OFF to build only the agent/controller on headless VMs without fetching or configuring SDL3 and Dear ImGui.
 
 ### Windows
 
@@ -55,7 +55,7 @@ Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0
 
 ~~~bash
 sudo apt update
-sudo apt install -y build-essential cmake git pkg-config openssh-client libx11-dev libxext-dev libxrandr-dev libxrender-dev libxfixes-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev
+sudo apt install -y build-essential cmake git pkg-config openssh-client libasound2-dev libpulse-dev libx11-dev libxext-dev libxrandr-dev libxrender-dev libxfixes-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libwayland-dev libdecor-0-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev
 g++ --version
 cmake --version
 ssh -V

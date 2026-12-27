@@ -130,6 +130,13 @@ See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment
 - The current application is a development executable, not a packaged installer or signed platform app.
 - No CIS assessment, remote inventory, or PDF report is implemented.
 
+### Fourth source-review iteration — headless builds and SSH isolation
+- Found that CMake unconditionally configured SDL3/ImGui even when a target VM only needed the agent. This contradicted the lightweight agent setup instructions and could make headless/server builds fail due to missing X11/Wayland development libraries.
+- Added `CPLUSSCANNER_BUILD_GUI` (default ON). Agent/controller-only builds can now configure with `-DCPLUSSCANNER_BUILD_GUI=OFF`, avoiding all SDL3/ImGui FetchContent and desktop prerequisites. Updated host/VM instructions accordingly.
+- Added `-F none` to the SSH invocation to prevent user/system SSH config from injecting ProxyCommand, LocalCommand, aliases, or other unreviewed behavior; the controller now uses its explicit host/key/port/host-key inputs.
+- Corrected CMake minimum-version documentation to 3.20 and aligned the Debian desktop dependency list with the CI prerequisites.
+- Disabled automatic `push` and `pull_request` workflow triggers. GitHub Actions is now `workflow_dispatch` only, so future commits do not automatically start paid CI; do not dispatch it without explicit user approval.
+
 ### CI failure analysis and third correction iteration
 - Inspected the actual cross-platform GitHub Actions failure logs rather than assuming the latest commit was buildable.
 - Windows and macOS exposed `SDL_INIT_TIMER` as an undefined identifier under SDL3. Removed that obsolete flag; SDL3 timer initialization is automatic.
@@ -140,6 +147,10 @@ See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment
 - Added five exact-exit-code CTest cases for malformed port input, timeout above the supported maximum, duplicate controller host option, duplicate agent operation, and duplicate agent request ID.
 - Expanded TEST_PLAN.md with the corresponding manual/automated coverage references.
 - These are source-level changes only until the new GitHub Actions matrix completes; no local compiler, GUI, SSH, or VM execution is claimed.
+
+### Latest review status
+- This iteration was a manual source/documentation review and GitHub source edit only. No compiler, CTest, GUI, SSH or VM execution was performed.
+- No new GitHub Actions run was intentionally started. The workflow is now manual-dispatch-only to prevent future pushes from triggering paid jobs.
 
 ## 8. Next ChatGPT instructions
 

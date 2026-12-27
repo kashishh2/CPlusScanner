@@ -18,6 +18,8 @@ This milestone provides a desktop UI and an SSH agent ping only. It does not exe
 | S-06 | Verify ImGui backends | SDL3 platform and SDL_Renderer3 backend APIs match the pinned ImGui version. |
 | S-07 | Review CI platform prerequisites | Ubuntu runner installs SDL3 X11/Wayland development dependencies before CMake configure. |
 | S-08 | Review SDL3 initialization | GUI uses SDL3-supported initialization flags; do not use removed SDL2-era flags. |
+| S-09 | Configure headless agent/controller build with `-DCPLUSSCANNER_BUILD_GUI=OFF` | CMake does not fetch or configure SDL3/ImGui; agent and controller targets remain available. |
+| S-10 | Inspect SSH client configuration isolation | Controller uses `-F none` so user SSH config cannot inject ProxyCommand, LocalCommand or unexpected host aliases. |
 
 ## B. Input validation
 
@@ -79,6 +81,7 @@ Only test against VMs you own or are authorized to assess. Verify host-key finge
 ## F. Security regression checks
 
 - Strict host-key checking remains enabled.
+- SSH user/system configuration files are disabled for the controller invocation (`-F none`); connection inputs are explicit.
 - Password and keyboard-interactive authentication remain disabled.
 - No agent forwarding, port forwarding, TTY or SSH multiplexing is enabled.
 - The controller uses a fixed agent operation, not user-supplied remote shell text.

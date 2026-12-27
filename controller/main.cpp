@@ -416,6 +416,7 @@ int run_controller(int argc, char** argv) {
 
     const std::string request_id = make_request_id();
     std::vector<std::string> ssh_arguments = {
+        "-F", "none",
         "-T",
         "-i", options.identity_file,
         "-p", std::to_string(options.port),

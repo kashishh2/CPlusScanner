@@ -28,7 +28,7 @@ The agent is not a daemon or network listener. No inbound agent port is required
 | SSH client | OpenSSH (included) | Windows OpenSSH Client | openssh-client |
 | SSH server | Remote Login / sshd | OpenSSH Server | openssh-server |
 | C++ toolchain | Apple Clang | Visual Studio 2022 MSVC | GCC or Clang |
-| Build system | CMake 3.16+ | CMake 3.16+ | CMake 3.16+ |
+| Build system | CMake 3.20+ | CMake 3.20+ | CMake 3.20+ |
 
 Mixed-OS host/target combinations are supported in principle when each binary is built for its execution platform and SSH is configured correctly. CI validates native builds and local agent tests on Windows, macOS, and Ubuntu. It does not validate every mixed-OS SSH pairing. Debian setup is documented here but Debian is not currently a separate CI runner.
 
@@ -38,7 +38,7 @@ Mixed-OS host/target combinations are supported in principle when each binary is
 
 All host operating systems require:
 - C++17 compiler and standard library.
-- CMake 3.16 or newer.
+- CMake 3.20 or newer.
 - OpenSSH client executable available on PATH as ssh (ssh.exe on Windows).
 - Network route to the VM and access to its SSH port (default TCP 22).
 - A private key for the target account.
@@ -64,11 +64,13 @@ The agent requires no listening port, persistent service, or elevated privilege 
 
 ## 4. Build the controller on the host
 
+The commands in this section build the CLI controller without the desktop UI. They set `CPLUSSCANNER_BUILD_GUI=OFF`, so SDL3/ImGui and desktop development libraries are not required.
+
 Clone the repository on the host machine. Build the controller for the host OS.
 
 ### 4.1 macOS host
 
-Requirements: Xcode Command Line Tools (Apple Clang, linker, SDK), CMake 3.16+, and the macOS OpenSSH client.
+Requirements: Xcode Command Line Tools (Apple Clang, linker, SDK), CMake 3.20+, and the macOS OpenSSH client.
 
 ~~~bash
 xcode-select --install
@@ -88,7 +90,7 @@ Build and test:
 ~~~bash
 git clone https://github.com/kashishh2/CPlusScanner.git
 cd CPlusScanner
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCPLUSSCANNER_BUILD_GUI=OFF
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ~~~
@@ -97,7 +99,7 @@ Controller executable: build/cisscanner-controller.
 
 ### 4.2 Windows host
 
-Requirements: Windows 10/11 or supported Windows Server, Visual Studio 2022 with **Desktop development with C++** (MSVC, Windows SDK and C++ tools), CMake 3.16+, Git, and OpenSSH Client.
+Requirements: Windows 10/11 or supported Windows Server, Visual Studio 2022 with **Desktop development with C++** (MSVC, Windows SDK and C++ tools), CMake 3.20+, Git, and OpenSSH Client.
 
 Verify in PowerShell:
 
@@ -119,7 +121,7 @@ Open **Developer PowerShell for VS 2022** (so MSVC is configured), then:
 ~~~powershell
 git clone https://github.com/kashishh2/CPlusScanner.git
 Set-Location CPlusScanner
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCPLUSSCANNER_BUILD_GUI=OFF
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ~~~
@@ -128,7 +130,7 @@ Controller executable: build\Release\cisscanner-controller.exe. If using a diffe
 
 ### 4.3 Debian Linux host
 
-Requirements: Debian 11/12 or newer, GCC or Clang with C++17 support, CMake 3.16+, Git, and OpenSSH client.
+Requirements: Debian 11/12 or newer, GCC or Clang with C++17 support, CMake 3.20+, Git, and OpenSSH client.
 
 ~~~bash
 sudo apt update
@@ -138,7 +140,7 @@ cmake --version
 ssh -V
 git clone https://github.com/kashishh2/CPlusScanner.git
 cd CPlusScanner
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCPLUSSCANNER_BUILD_GUI=OFF
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ~~~
@@ -165,7 +167,7 @@ Build only the agent:
 ~~~bash
 git clone https://github.com/kashishh2/CPlusScanner.git
 cd CPlusScanner
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCPLUSSCANNER_BUILD_GUI=OFF
 cmake --build build --target cisscanner-agent --config Release
 ctest --test-dir build -R '^agent_' --output-on-failure
 ~~~
@@ -183,7 +185,7 @@ The executable should be root-owned and not writable by the scanner account. The
 
 ### 5.2 macOS VM
 
-Requirements: macOS, Xcode Command Line Tools, CMake 3.16+, and Remote Login (sshd).
+Requirements: macOS, Xcode Command Line Tools, CMake 3.20+, and Remote Login (sshd).
 
 ~~~bash
 xcode-select --install
@@ -203,7 +205,7 @@ Build and test:
 ~~~bash
 git clone https://github.com/kashishh2/CPlusScanner.git
 cd CPlusScanner
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCPLUSSCANNER_BUILD_GUI=OFF
 cmake --build build --target cisscanner-agent --config Release
 ctest --test-dir build -R '^agent_' --output-on-failure
 ~~~
@@ -221,7 +223,7 @@ If /usr/local/bin does not exist, create it with appropriate administrator owner
 
 ### 5.3 Windows VM
 
-Requirements: Windows 10/11 or supported Windows Server, Visual Studio 2022 with Desktop development with C++, CMake 3.16+, Git, and OpenSSH Server.
+Requirements: Windows 10/11 or supported Windows Server, Visual Studio 2022 with Desktop development with C++, CMake 3.20+, Git, and OpenSSH Server.
 
 Install and start OpenSSH Server from elevated PowerShell:
 
@@ -240,7 +242,7 @@ Open **Developer PowerShell for VS 2022** and build:
 ~~~powershell
 git clone https://github.com/kashishh2/CPlusScanner.git
 Set-Location CPlusScanner
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCPLUSSCANNER_BUILD_GUI=OFF
 cmake --build build --config Release --target cisscanner-agent
 ctest --test-dir build -C Release -R "^agent_" --output-on-failure
 ~~~

@@ -1,8 +1,5 @@
 name: Cross-platform C++ build
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 jobs:
   build:
