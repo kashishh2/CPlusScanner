@@ -64,10 +64,10 @@ enable_testing()
 add_test(NAME input_validation COMMAND cisscanner-validation-tests)
 add_test(NAME agent_ping COMMAND cisscanner-agent --ping --request-id cmake-test)
 set_tests_properties(agent_ping PROPERTIES
-  PASS_REGULAR_EXPRESSION "\\"protocol_version\\":\\"1\\".*\\"status\\":\\"ok\\".*\\"operation\\":\\"ping\\".*\\"request_id\\":\\"cmake-test\\"")
+  PASS_REGULAR_EXPRESSION [=["protocol_version":"1".*"status":"ok".*"operation":"ping".*"request_id":"cmake-test"]=])
 add_test(NAME agent_system_info COMMAND cisscanner-agent --system-info --request-id cmake-test)
 set_tests_properties(agent_system_info PROPERTIES
-  PASS_REGULAR_EXPRESSION "\\"operation\\":\\"system_info\\".*\\"system\\":\\".*\\"architecture\\":\\".*\\"hostname\\":\\"")
+  PASS_REGULAR_EXPRESSION [=["operation":"system_info".*"system":".*".*"architecture":".*".*"hostname":"]=])
 
 set(_expect_exit_script "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_exit_code.cmake")
 add_test(NAME agent_rejects_invalid_arguments
