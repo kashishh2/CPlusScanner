@@ -167,3 +167,13 @@ When continuing this repository:
 10. Update the Captain's Log at the end of each work session with commits, CI, tested platforms, limitations, and next steps.
 
 **Do not mark this milestone validated until the new CI build succeeds and the manual real-VM checks are completed.**
+
+## 9. High-DPI UI correction follow-up — 2026-12-27
+
+- Reworked connection form labels so they render above their input boxes instead of after full-width controls where they could be clipped. Added hints, a two-column port/timeout row, and decimal-only entry for those numeric fields.
+- Set renderer scale from the SDL window and pixel dimensions, and refresh it after pixel-size or display-scale changes. This keeps rendered controls aligned with logical mouse coordinates on high-DPI displays.
+- Increased default UI font/style sizing and changed the main panel to a centered, responsive layout with a more moderate initial window size.
+- Added TEST_PLAN U-08 for high-DPI rendering, resizing, and input interaction.
+- Verification: CMake configured a macOS ARM64 Release GUI build in a workspace copy using the repository's cached SDL3 and Dear ImGui sources; all targets, including `cisscanner`, compiled successfully. All 12 existing CTest checks passed.
+- Not verified: the app could not be opened through the available desktop-control bridge, so the updated live rendering and keyboard/mouse interaction have not been manually confirmed. No GitHub Actions workflow was run.
+- The repository's `imgui.ini` was already untracked and was left unchanged.

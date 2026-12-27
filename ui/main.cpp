@@ -94,22 +94,35 @@ void render_connection(AppState& state) {
     ImGui::Separator();
     ImGui::TextWrapped("Connect to a VM using the existing CPlusScanner SSH controller. Password authentication and automatic host-key acceptance remain disabled.");
     ImGui::Spacing();
+    ImGui::TextUnformatted("Target host / IP");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("Target host / IP", state.form.host, sizeof(state.form.host));
+    ImGui::InputTextWithHint("##target_host", "Example: 192.168.1.25", state.form.host, sizeof(state.form.host));
+    ImGui::TextUnformatted("SSH username");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("SSH username", state.form.user, sizeof(state.form.user));
+    ImGui::InputTextWithHint("##ssh_username", "Account on the target VM", state.form.user, sizeof(state.form.user));
+    ImGui::TextUnformatted("Private key path");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("Private key path", state.form.identity, sizeof(state.form.identity));
-    ImGui::SetNextItemWidth(120);
-    ImGui::InputText("SSH port", state.form.port, sizeof(state.form.port));
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(120);
-    ImGui::InputText("Timeout (seconds)", state.form.timeout, sizeof(state.form.timeout));
+    ImGui::InputTextWithHint("##private_key", "Path to your SSH private key", state.form.identity, sizeof(state.form.identity));
+    if (ImGui::BeginTable("connection_limits", 2, ImGuiTableFlags_SizingStretchSame)) {
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted("SSH port");
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted("Timeout (seconds)");
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##ssh_port", state.form.port, sizeof(state.form.port), ImGuiInputTextFlags_CharsDecimal);
+        ImGui::TableNextColumn();
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##ssh_timeout", state.form.timeout, sizeof(state.form.timeout), ImGuiInputTextFlags_CharsDecimal);
+        ImGui::EndTable();
+    }
+    ImGui::TextUnformatted("Known hosts file (optional)");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("Known hosts file (optional)", state.form.known_hosts, sizeof(state.form.known_hosts));
+    ImGui::InputTextWithHint("##known_hosts", "Leave blank to use the default known_hosts file", state.form.known_hosts, sizeof(state.form.known_hosts));
     const bool busy = state.connection == ConnectionState::Connecting;
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button("Connect to target", ImVec2(190, 38))) start_connection(state);
+    if (ImGui::Button("Connect to target", ImVec2(210, 44))) start_connection(state);
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::Text("Status: %s", connection_label(state.connection));
@@ -171,11 +184,14 @@ void render_ui(AppState& state) {
             state.status = "Connection or agent handshake failed. Check SSH diagnostics and verify host-key trust.";
         }
     }
-    ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImGui::GetIO().DisplaySize, ImGuiCond_Always);
+    const ImVec2 display_size = ImGui::GetIO().DisplaySize;
+    const float panel_width = display_size.x < 980.0f ? display_size.x : 900.0f;
+    const float panel_height = display_size.y < 700.0f ? display_size.y : 660.0f;
+    ImGui::SetNextWindowPos(ImVec2((display_size.x - panel_width) * 0.5f,
+                                  (display_size.y - panel_height) * 0.5f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(panel_width, panel_height), ImGuiCond_Always);
     ImGui::Begin("CPlusScanner", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
     ImGui::TextUnformatted("CPlusScanner");
-    ImGui::SameLine();
     ImGui::TextDisabled("C++17  |  Dear ImGui  |  SDL3");
     ImGui::Separator();
     if (ImGui::BeginTabBar("main_tabs")) {
@@ -186,6 +202,20 @@ void render_ui(AppState& state) {
     }
     ImGui::End();
 }
+
+void update_renderer_scale(SDL_Window* window, SDL_Renderer* renderer) {
+    int window_width = 0;
+    int window_height = 0;
+    int pixel_width = 0;
+    int pixel_height = 0;
+    SDL_GetWindowSize(window, &window_width, &window_height);
+    SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height);
+    if (window_width > 0 && window_height > 0 && pixel_width > 0 && pixel_height > 0) {
+        SDL_SetRenderScale(renderer,
+                          static_cast<float>(pixel_width) / static_cast<float>(window_width),
+                          static_cast<float>(pixel_height) / static_cast<float>(window_height));
+    }
+}
 } // namespace
 
 int main(int, char**) {
@@ -193,7 +223,7 @@ int main(int, char**) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
     }
-    SDL_Window* window = SDL_CreateWindow("CPlusScanner", 1280, 820,
+    SDL_Window* window = SDL_CreateWindow("CPlusScanner", 1100, 760,
         SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (window == nullptr) {
         SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());
@@ -207,10 +237,14 @@ int main(int, char**) {
         SDL_Quit();
         return 1;
     }
+    update_renderer_scale(window, renderer);
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
-    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.FontGlobalScale = 1.15f;
+    ImGui::GetStyle().ScaleAllSizes(1.15f);
     if (!ImGui_ImplSDL3_InitForSDLRenderer(window, renderer)) {
         SDL_Log("Dear ImGui SDL3 platform backend initialization failed.");
         ImGui::DestroyContext();
@@ -236,6 +270,10 @@ int main(int, char**) {
             ImGui_ImplSDL3_ProcessEvent(&event);
             if (event.type == SDL_EVENT_QUIT) running = false;
             if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && event.window.windowID == SDL_GetWindowID(window)) running = false;
+            if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && event.window.windowID == SDL_GetWindowID(window))
+                update_renderer_scale(window, renderer);
+            if (event.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED && event.window.windowID == SDL_GetWindowID(window))
+                update_renderer_scale(window, renderer);
         }
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();

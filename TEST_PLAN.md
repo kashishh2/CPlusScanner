@@ -48,6 +48,7 @@ This milestone provides a desktop UI and an SSH agent ping only. It does not exe
 | U-05 | Connection worker throws or cannot start | UI reports failure instead of terminating due to an uncaught exception. |
 | U-06 | Close while connection is active | Shutdown waits for bounded SSH operation; assess whether the delay is acceptable. |
 | U-07 | Backend initialization fails | Any already-initialized backend and SDL resources are shut down cleanly. |
+| U-08 | Launch on a high-DPI display and resize the window | Text, controls, and pointer hit targets stay aligned and readable; all connection fields accept keyboard input. |
 
 ## D. SSH and protocol
 
