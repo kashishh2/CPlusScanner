@@ -69,10 +69,10 @@ void start_connection(AppState& state) {
                 for (auto& argument : arguments) argv.push_back(argument.data());
                 return run_controller(static_cast<int>(argv.size()), argv.data());
             } catch (const std::exception& error) {
-                std::cerr << "Connection worker failed: " << error.what() << '\\n';
+                std::cerr << "Connection worker failed: " << error.what() << '\n';
                 return 70;
             } catch (...) {
-                std::cerr << "Connection worker failed with an unknown exception.\\n";
+                std::cerr << "Connection worker failed with an unknown exception.\n";
                 return 70;
             }
         });
