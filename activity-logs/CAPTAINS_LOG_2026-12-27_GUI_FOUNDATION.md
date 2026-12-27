@@ -1,0 +1,127 @@
+# CPlusScanner — Captain's Log / GUI Foundation
+
+**Last updated:** 2026-12-27 (IST)  
+**Repository:** https://github.com/kashishh2/CPlusScanner  
+**Branch:** main  
+**Milestone:** Native UI foundation and GUI-driven SSH connection  
+**Next milestone:** Remote system inventory, then CIS rule/evidence model
+
+## 1. User-approved UI stack
+
+The project owner approved:
+- C++17
+- Dear ImGui for UI widgets and layout
+- SDL3 for window creation, events, and rendering
+
+Do not switch to Qt, Electron, a browser UI, or a separate UI program without discussing it first. The UI and controller are built into the CPlusScanner executable. SDL3 and Dear ImGui source are retrieved by CMake FetchContent and compiled into the project.
+
+## 2. What this milestone adds
+
+- Native CPlusScanner desktop window with Connection, CIS Assessment, and Report tabs.
+- Connection fields: target host/IP, SSH username, private-key path, SSH port, timeout, and optional known_hosts path.
+- Connection is asynchronous so SSH work does not block the UI render loop.
+- GUI calls the existing run_controller implementation in-process through include/controller_api.hpp; it does not duplicate SSH policy or launch a second controller executable.
+- Existing SSH security controls remain in force: BatchMode, public-key-only authentication, StrictHostKeyChecking=yes, no password/keyboard-interactive auth, no forwarding, no multiplexing, and bounded process timeout/response.
+- Existing cisscanner-controller CLI remains available.
+- Added DEVELOPMENT.md with macOS, Windows, and Debian/Ubuntu prerequisite, configure, build, test, and run commands.
+
+## 3. Important scope boundary — no CIS checks yet
+
+The UI currently shows the CIS Assessment and Report areas, but scan and PDF actions are intentionally disabled.
+
+Reason:
+- The repository currently has CIS benchmark catalogue metadata and official links only.
+- It does not have the detailed licensed recommendation text, authored rule definitions, platform collectors, or tested expected conditions.
+- The current remote agent supports ping and basic system-info; the controller only performs the ping handshake.
+- There is no evidence schema or assessment result store yet.
+
+Do not invent CIS controls, return fake YES/NO results, or claim a scan ran. A successful GUI connection means only that SSH and the agent protocol-v1 ping succeeded.
+
+Before implementing real CIS assessment, the project owner must identify the initial benchmark/profile and provide access to appropriate licensed benchmark material or author approved rule definitions. Preserve benchmark version, recommendation ID, profile, evidence, evaluation method, and provenance. Missing evidence must never be treated as Pass.
+
+PDF reporting should follow only after the assessment result and evidence models exist. The report must distinguish Pass, Fail, Manual, Not Applicable, and Error/Not Evaluated.
+
+## 4. Current source changes
+
+- CMakeLists.txt: C++17 project, pinned SDL3 and Dear ImGui FetchContent dependencies, ImGui SDL3/SDL renderer backends, existing agent and CLI targets, controller core library, and GUI executable cisscanner.
+- controller/main.cpp: CLI entry point can be suppressed with CPLUSSCANNER_NO_MAIN so the same hardened controller implementation can be linked into the GUI.
+- include/controller_api.hpp: exposes the narrow run_controller(argc, argv) entry point.
+- ui/main.cpp: native window, connection form, asynchronous SSH ping, assessment/report placeholders with unsafe/fake actions disabled.
+- DEVELOPMENT.md: platform-specific development setup and commands.
+- README.md: reflects current UI and implementation limits.
+
+## 5. Build and run commands
+
+### macOS
+
+Prerequisites:
+~~~bash
+xcode-select --install
+brew install cmake git
+~~~
+
+Build/test/run:
+~~~bash
+git clone https://github.com/kashishh2/CPlusScanner.git
+cd CPlusScanner
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+./build/cisscanner
+~~~
+
+### Windows
+
+Install Visual Studio 2022 with Desktop development with C++, CMake, and Git. Use Developer PowerShell for VS 2022:
+~~~powershell
+git clone https://github.com/kashishh2/CPlusScanner.git
+Set-Location CPlusScanner
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\cisscanner.exe
+~~~
+
+Ensure Windows OpenSSH Client is installed and ssh.exe is on PATH.
+
+### Debian / Ubuntu Linux
+
+Install compiler, CMake, Git, OpenSSH client, and SDL3 build prerequisites as documented in DEVELOPMENT.md:
+~~~bash
+sudo apt update
+sudo apt install -y build-essential cmake git pkg-config openssh-client libx11-dev libxext-dev libxrandr-dev libxrender-dev libxfixes-dev libxcursor-dev libxi-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dev
+git clone https://github.com/kashishh2/CPlusScanner.git
+cd CPlusScanner
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+./build/cisscanner
+~~~
+
+First CMake configure fetches SDL3 and Dear ImGui from their pinned upstream tags and therefore needs internet access (unless already cached).
+
+## 6. Validation and known limitations
+
+- This source update has not yet been built locally or in CI at the time this log was authored.
+- Validate CMake FetchContent target names and SDL3 backend compilation on Windows, macOS, and Linux through CI.
+- Validate GUI launch on a machine with a graphical desktop session.
+- Validate GUI SSH connection against a real VM only after host-key fingerprint verification, key setup, and agent installation.
+- The app currently relies on the local OpenSSH client being available on PATH.
+- The UI connection task runs asynchronously; on application close, the current code waits for the bounded controller task to finish.
+- No remote system inventory, CIS checks, PDF generator, installer, or release package is implemented.
+
+## 7. Next ChatGPT instructions
+
+When continuing this repository:
+1. Read this log and then inspect the current main branch. Do not rely on this log alone if source has changed.
+2. Check latest CI status and fix compile errors before adding more features.
+3. First verify GUI startup and SSH connection to a real VM; do not claim this test passed without evidence.
+4. Implement remote system inventory as a fixed agent operation and parse its response structurally.
+5. Then define a small versioned CIS rule/evidence model for one explicitly selected platform, benchmark version, and profile. Do not implement broad generic checks from assumptions.
+6. Obtain/confirm licensed benchmark source or owner-authored permitted rule definitions before reproducing CIS recommendation content.
+7. Add a small number of read-only controls with tests against known-good and known-bad VM states.
+8. Only after real assessment results exist, implement PDF reporting.
+9. Keep all work in C++17, Dear ImGui, and SDL3 unless the project owner approves a change.
+10. Update the Captain's Log at the end of each work session with commits, CI, tested platforms, limitations, and next steps.
+
+**Do not mark this milestone validated until the new CI build succeeds.**

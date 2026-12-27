@@ -468,6 +468,7 @@ int run_controller(int argc, char** argv) {
     return 0;
 }
 
+#ifndef CPLUSSCANNER_NO_MAIN
 #ifdef _WIN32
 namespace {
 std::string wide_to_utf8(const wchar_t* value) {
@@ -530,3 +531,5 @@ int main(int argc, char** argv) {
     }
 }
 #endif
+
+#endif // CPLUSSCANNER_NO_MAIN
