@@ -424,8 +424,9 @@ These safeguards reduce hangs and uncontrolled failures. They cannot guarantee r
 
 ## 10. Validation status and limitations
 
-- GitHub Actions on the Part 1 source revision documented in the Captain's Log completed configure, build, and CTest successfully on windows-latest, macos-latest, and ubuntu-latest.
-- CI includes local agent ping/system-info tests and invalid-argument tests. It does **not** run real SSH sessions against provisioned VMs.
+- A successful three-platform build of the current GUI source has **not** been confirmed. Earlier CI runs exposed SDL3 initialization and Linux desktop-dependency failures; those source/workflow corrections have not been validated by a completed matrix.
+- The workflow is manual-dispatch-only to avoid automatically starting paid jobs on commits. Do not dispatch it without explicit user approval.
+- The workflow's CTest stage includes local agent ping/system-info tests and invalid-argument tests. It does **not** run real SSH sessions against provisioned VMs.
 - Real end-to-end SSH testing on target VMs remains outstanding.
 - The controller currently validates ping only. Agent --system-info can be run locally but is not yet requested/consumed by the controller.
 - Deployment, key provisioning, retry policy, persistent structured logs, remote inventory, CIS evaluation, privileged collection, remediation, and configuration writes are not implemented.

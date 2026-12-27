@@ -156,7 +156,7 @@ See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment
 
 When continuing this repository:
 1. Read this log, TEST_PLAN.md, and inspect the current main branch. Do not rely on this log alone if source has changed.
-2. Check latest CI status and fix compile errors before adding more features.
+2. Review existing CI status if useful, but never dispatch or otherwise trigger GitHub Actions without the project owner's explicit approval; the workflow is manual-dispatch-only.
 3. First verify GUI startup and SSH connection to a real VM; do not claim this test passed without evidence.
 4. Implement remote system inventory as a fixed agent operation and parse its response structurally.
 5. Then define a small versioned CIS rule/evidence model for one explicitly selected platform, benchmark version, and profile. Do not implement broad generic checks from assumptions.

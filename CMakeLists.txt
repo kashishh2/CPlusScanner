@@ -91,6 +91,11 @@ endif()
 
 add_executable(cisscanner-validation-tests tests/input_validation.cpp)
 target_include_directories(cisscanner-validation-tests PRIVATE include)
+if(MSVC)
+  target_compile_options(cisscanner-validation-tests PRIVATE /W4 /permissive-)
+else()
+  target_compile_options(cisscanner-validation-tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
 
 enable_testing()
 add_test(NAME input_validation COMMAND cisscanner-validation-tests)
