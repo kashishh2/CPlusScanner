@@ -1,10 +1,12 @@
 #include "controller_api.hpp"
+#include "input_validation.hpp"
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <backends/imgui_impl_sdl3.h>
 #include <backends/imgui_impl_sdlrenderer3.h>
 #include <chrono>
-#include <cstdio>
+#include <iostream>
+#include <exception>
 #include <future>
 #include <string>
 #include <utility>
@@ -29,6 +31,11 @@ struct AppState {
 };
 bool non_empty(const char* value) { return value != nullptr && value[0] != '\0'; }
 
+bool parse_bounded_decimal(const char* value, int minimum, int maximum, int& result) {
+    if (value == nullptr || value[0] == '\0') return false;
+    return cisscanner::parse_bounded_decimal(value, minimum, maximum, result);
+}
+
 void start_connection(AppState& state) {
     if (!non_empty(state.form.host) || !non_empty(state.form.user) || !non_empty(state.form.identity)) {
         state.connection = ConnectionState::Failed;
@@ -36,8 +43,8 @@ void start_connection(AppState& state) {
         return;
     }
     int port = 0, timeout = 0;
-    if (std::sscanf(state.form.port, "%d", &port) != 1 || port < 1 || port > 65535 ||
-        std::sscanf(state.form.timeout, "%d", &timeout) != 1 || timeout < 1 || timeout > 300) {
+    if (!parse_bounded_decimal(state.form.port, 1, 65535, port) ||
+        !parse_bounded_decimal(state.form.timeout, 1, 300, timeout)) {
         state.connection = ConnectionState::Failed;
         state.status = "Port must be 1-65535 and timeout must be 1-300 seconds.";
         return;
@@ -54,12 +61,25 @@ void start_connection(AppState& state) {
     state.connection = ConnectionState::Connecting;
     state.status = "Connecting with SSH public-key authentication and strict host-key checking...";
     state.last_exit_code = -1;
-    state.connection_task = std::async(std::launch::async, [arguments = std::move(arguments)]() mutable {
-        std::vector<char*> argv;
-        argv.reserve(arguments.size());
-        for (auto& argument : arguments) argv.push_back(argument.data());
-        return run_controller(static_cast<int>(argv.size()), argv.data());
-    });
+    try {
+        state.connection_task = std::async(std::launch::async, [arguments = std::move(arguments)]() mutable {
+            try {
+                std::vector<char*> argv;
+                argv.reserve(arguments.size());
+                for (auto& argument : arguments) argv.push_back(argument.data());
+                return run_controller(static_cast<int>(argv.size()), argv.data());
+            } catch (const std::exception& error) {
+                std::cerr << "Connection worker failed: " << error.what() << '\\n';
+                return 70;
+            } catch (...) {
+                std::cerr << "Connection worker failed with an unknown exception.\\n";
+                return 70;
+            }
+        });
+    } catch (const std::exception& error) {
+        state.connection = ConnectionState::Failed;
+        state.status = std::string("Could not start connection worker: ") + error.what();
+    }
 }
 const char* connection_label(ConnectionState state) {
     switch (state) {
@@ -130,7 +150,19 @@ void render_reporting() {
 void render_ui(AppState& state) {
     if (state.connection == ConnectionState::Connecting && state.connection_task.valid() &&
         state.connection_task.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-        state.last_exit_code = state.connection_task.get();
+        try {
+            state.last_exit_code = state.connection_task.get();
+        } catch (const std::exception& error) {
+            state.last_exit_code = 70;
+            state.connection = ConnectionState::Failed;
+            state.status = std::string("Connection task failed: ") + error.what();
+            return;
+        } catch (...) {
+            state.last_exit_code = 70;
+            state.connection = ConnectionState::Failed;
+            state.status = "Connection task failed with an unknown exception.";
+            return;
+        }
         if (state.last_exit_code == 0) {
             state.connection = ConnectionState::Connected;
             state.status = "SSH handshake and agent protocol-v1 ping succeeded.";
@@ -179,8 +211,17 @@ int main(int, char**) {
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    if (!ImGui_ImplSDL3_InitForSDLRenderer(window, renderer) || !ImGui_ImplSDLRenderer3_Init(renderer)) {
-        SDL_Log("Dear ImGui SDL3 backend initialization failed.");
+    if (!ImGui_ImplSDL3_InitForSDLRenderer(window, renderer)) {
+        SDL_Log("Dear ImGui SDL3 platform backend initialization failed.");
+        ImGui::DestroyContext();
+        SDL_DestroyRenderer(renderer);
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    if (!ImGui_ImplSDLRenderer3_Init(renderer)) {
+        SDL_Log("Dear ImGui SDL renderer backend initialization failed.");
+        ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);

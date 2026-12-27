@@ -111,10 +111,29 @@ First CMake configure fetches SDL3 and Dear ImGui from their pinned upstream tag
 - The UI connection task runs asynchronously; on application close, the current code waits for the bounded controller task to finish.
 - No remote system inventory, CIS checks, PDF generator, installer, or release package is implemented.
 
-## 7. Next ChatGPT instructions
+## 7. Static dry-run review — follow-up
+
+The project owner requested a manual source-logic/syntax review before downloading and testing locally. The review must not be represented as a successful build or runtime test.
+
+### Review findings addressed in source
+- GUI port/timeout parsing previously used sscanf, which accepts numeric prefixes such as "22x" and has unsafe overflow behavior for oversized text. Replaced with strict std::from_chars parsing and added a shared validation helper.
+- GUI worker previously allowed exceptions from run_controller or std::async to escape the GUI flow. Added worker and task-start exception boundaries, plus guarded future retrieval.
+- Partial Dear ImGui backend initialization previously did not shut down the SDL3 platform backend if renderer initialization failed. Added explicit cleanup.
+- Added CTest input validation cases and controller invalid-argument cases.
+
+### Manual test plan
+See TEST_PLAN.md for static/build, input, UI lifecycle, SSH/protocol, assessment/report safety and security regression cases.
+
+### Known issues still requiring attention
+- Application close during an active connection waits for the controller's bounded timeout; with a 300-second UI timeout this can delay shutdown. A cancellable process lifecycle should be considered before production use.
+- UI shows a generic failure message; detailed controller diagnostics are currently written to stderr and may not be visible in a GUI-first launch.
+- The current application is a development executable, not a packaged installer or signed platform app.
+- No CIS assessment, remote inventory, or PDF report is implemented.
+
+## 8. Next ChatGPT instructions
 
 When continuing this repository:
-1. Read this log and then inspect the current main branch. Do not rely on this log alone if source has changed.
+1. Read this log, TEST_PLAN.md, and inspect the current main branch. Do not rely on this log alone if source has changed.
 2. Check latest CI status and fix compile errors before adding more features.
 3. First verify GUI startup and SSH connection to a real VM; do not claim this test passed without evidence.
 4. Implement remote system inventory as a fixed agent operation and parse its response structurally.
