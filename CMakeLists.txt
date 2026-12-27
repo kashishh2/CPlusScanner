@@ -63,12 +63,26 @@ target_include_directories(cisscanner-validation-tests PRIVATE include)
 enable_testing()
 add_test(NAME input_validation COMMAND cisscanner-validation-tests)
 add_test(NAME agent_ping COMMAND cisscanner-agent --ping --request-id cmake-test)
+set_tests_properties(agent_ping PROPERTIES
+  PASS_REGULAR_EXPRESSION "\\"protocol_version\\":\\"1\\".*\\"status\\":\\"ok\\".*\\"operation\\":\\"ping\\".*\\"request_id\\":\\"cmake-test\\"")
 add_test(NAME agent_system_info COMMAND cisscanner-agent --system-info --request-id cmake-test)
-add_test(NAME agent_rejects_invalid_arguments COMMAND cisscanner-agent --unsupported)
-set_tests_properties(agent_rejects_invalid_arguments PROPERTIES WILL_FAIL TRUE)
-add_test(NAME controller_rejects_missing_arguments COMMAND cisscanner-controller)
-set_tests_properties(controller_rejects_missing_arguments PROPERTIES WILL_FAIL TRUE)
-add_test(NAME controller_rejects_invalid_port COMMAND cisscanner-controller --host 127.0.0.1 --user scanner --identity dummy --port 0)
-set_tests_properties(controller_rejects_invalid_port PROPERTIES WILL_FAIL TRUE)
-add_test(NAME controller_rejects_option_like_host COMMAND cisscanner-controller --host --bad --user scanner --identity dummy)
-set_tests_properties(controller_rejects_option_like_host PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(agent_system_info PROPERTIES
+  PASS_REGULAR_EXPRESSION "\\"operation\\":\\"system_info\\".*\\"system\\":\\".*\\"architecture\\":\\".*\\"hostname\\":\\"")
+
+set(_expect_exit_script "${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_exit_code.cmake")
+add_test(NAME agent_rejects_invalid_arguments
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-agent>"
+          "-DEXPECTED_EXIT_CODE=2" "-DARGUMENTS=--unsupported" -P "${_expect_exit_script}")
+add_test(NAME controller_rejects_missing_arguments
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-controller>"
+          "-DEXPECTED_EXIT_CODE=2" "-DARGUMENTS=" -P "${_expect_exit_script}")
+add_test(NAME controller_rejects_invalid_port
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-controller>"
+          "-DEXPECTED_EXIT_CODE=2"
+          "-DARGUMENTS=--host;127.0.0.1;--user;scanner;--identity;dummy;--port;0"
+          -P "${_expect_exit_script}")
+add_test(NAME controller_rejects_option_like_host
+  COMMAND ${CMAKE_COMMAND} "-DPROGRAM=$<TARGET_FILE:cisscanner-controller>"
+          "-DEXPECTED_EXIT_CODE=2"
+          "-DARGUMENTS=--host;--bad;--user;scanner;--identity;dummy"
+          -P "${_expect_exit_script}")
