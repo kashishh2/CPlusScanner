@@ -188,3 +188,17 @@ When continuing this repository:
 - Verification: macOS ARM64 Release GUI and all associated targets built in a workspace copy with cached SDL3/ImGui sources. All 14 CTest checks passed. No GitHub Actions were run.
 - Not verified: no real Ubuntu VM or SSH scan was available. The local macOS environment cannot exercise Linux collectors end-to-end. Cross-platform Windows/Linux builds and live UI behavior remain unverified.
 - The existing untracked `imgui.ini` was not staged or changed.
+
+## 11. Generic assessment engine and handoff — 2026-12-27
+
+- Continued the assessment implementation from the owner-provided Ubuntu 22.04 CIS benchmark PDF. The owner chose a generic engine with CIS rule content kept external and selected all four profiles (Level 1/2 Server and Workstation).
+- Kept the supplied PDF and CIS-derived rule text out of the public repository. Added an external TSV rule-pack format and a clearly labeled demo pack that is not a CIS benchmark. Packs identify an exact OS/version, profile, rule, and supported collector; rules cannot provide arbitrary shell commands.
+- Implemented fixed read-only remote collectors, agent OS/version reporting, SSH assessment orchestration, result/evidence capture, and UI report export to HTML. The UI shows Ubuntu 22.04 and the four profile choices, but a matching external pack is required. A target with a different OS/version is marked not evaluated.
+- Built the macOS ARM64 Release GUI and all targets in a workspace copy using the repository's cached SDL3 and Dear ImGui sources. CTest passed all 15 checks. `git diff --check` passed. No real Ubuntu VM scan, live GUI interaction, Windows/Linux build, or GitHub Actions run was performed.
+- Committed as `535e28e` (`Add generic external assessment engine`) and pushed to `origin/main`. The untracked `imgui.ini` remains untouched.
+
+### Next session
+- Start by checking `git status` and reading this log, TEST_PLAN.md, and RULE_PACK_FORMAT.md.
+- Install/rebuild the 0.2.0 agent on an authorized Ubuntu VM, verify its SSH host key, then exercise a permitted external test pack against known states. Check profile selection, target-version mismatch, collection errors, evidence, and HTML report output.
+- Verify the app visually and test keyboard input on the user's Mac. Later, validate Linux and Windows builds. Do not dispatch GitHub Actions without explicit approval.
+- Add more collector types only with safe argument validation and tests. Keep benchmark rule content external unless its publication rights are confirmed.
