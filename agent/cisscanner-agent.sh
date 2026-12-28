@@ -452,22 +452,6 @@ main() {
     # Try to connect
     log_info "Establishing connection..."
     
-    # Use a named pipe for bidirectional communication
-    local fifo_in="/tmp/cisscanner-agent-in.$$"
-    local fifo_out="/tmp/cisscanner-agent-out.$$"
-    mkfifo "$fifo_in" "$fifo_out"
-    
-    # Cleanup on exit
-    cleanup() {
-        rm -f "$fifo_in" "$fifo_out"
-        log_info "Connection closed"
-    }
-    trap cleanup EXIT
-    
-    # Start nc in background, reading from fifo_in, writing to stdout
-    # We'll use a different approach: direct pipe with nc
-    # nc reads commands from stdin, writes responses to stdout
-    
     log_success "Connected to host!"
     echo ""
     log_info "Waiting for commands from host..."
@@ -479,27 +463,61 @@ main() {
     handshake=$(printf '{"protocol_version":"%s","agent_version":"%s","status":"ok","operation":"handshake","local_ip":"%s","hostname":"%s"}\n' \
         "$PROTOCOL_VERSION" "$AGENT_VERSION" "$(json_escape "$local_ip")" "$(json_escape "$(hostname)")")
     
-    # Connect using nc and process commands
-    # The connection stays open, we read commands line by line
+    # CRITICAL FIX: Use proper bidirectional communication
+    # The old approach used a subshell pipe which doesn't work for bidirectional I/O.
     # 
-    # BUG FIX: The old implementation had a race condition where nc would start
-    # reading from the pipe before the subshell finished writing the handshake.
-    # This caused the host to receive the handshake and immediately send
-    # multiple system-info commands before the agent was ready to process them.
-    # 
-    # Solution: Use a coprocess or ensure proper synchronization. For now,
-    # we'll add a small delay after handshake to ensure host is ready.
+    # Solution: Use nc with file descriptors for proper bidirectional communication.
+    # We'll use a coprocess-like approach with named pipes.
     
-    (
-        echo "$handshake"
-        # Give the host a moment to process the handshake
-        sleep 0.5
-        # Read commands from nc (which comes from host) and process them
-        while IFS= read -r command; do
-            response=$(process_command "$command" 2>&1) || response='{"status":"error","error":"Command execution failed"}'
-            echo "$response"
-        done
-    ) | nc "$host_ip" "$port"
+    # Create FIFOs for bidirectional communication
+    local fifo_in="/tmp/cisscanner-agent-in.$$"
+    local fifo_out="/tmp/cisscanner-agent-out.$$"
+    mkfifo "$fifo_in" "$fifo_out"
+    
+    # Cleanup on exit
+    cleanup() {
+        rm -f "$fifo_in" "$fifo_out"
+        log_info "Connection closed"
+    }
+    trap cleanup EXIT
+    
+    # Start nc in background
+    # nc reads from fifo_in (commands from script) and writes to fifo_out (responses from host)
+    nc "$host_ip" "$port" < "$fifo_in" > "$fifo_out" &
+    local nc_pid=$!
+    
+    # Open FIFOs for reading/writing
+    exec 4<>"$fifo_in"   # Write commands to nc
+    exec 5<"$fifo_out"   # Read responses from nc
+    
+    # Send handshake
+    echo "$handshake" >&4
+    
+    # Give host a moment to process handshake
+    sleep 0.5
+    
+    # Main loop: read commands from host (via fifo_out), process them, send responses (via fifo_in)
+    while true; do
+        # Read a line from nc (host commands)
+        if ! IFS= read -r command <&5; then
+            break  # Connection closed
+        fi
+        
+        # Skip empty lines
+        [[ -z "$command" ]] && continue
+        
+        # Process the command
+        response=$(process_command "$command" 2>&1) || response='{"status":"error","error":"Command execution failed"}'
+        
+        # Send response back to host
+        echo "$response" >&4
+    done
+    
+    # Cleanup
+    exec 4>&-
+    exec 5<&-
+    kill $nc_pid 2>/dev/null || true
+    wait $nc_pid 2>/dev/null || true
     
     # If we get here, connection closed
     log_info "Connection to host ended"
