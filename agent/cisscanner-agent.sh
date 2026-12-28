@@ -12,7 +12,7 @@
 set -euo pipefail
 
 PROTOCOL_VERSION="1"
-AGENT_VERSION="0.4.0"
+AGENT_VERSION="0.5.0"
 DEFAULT_PORT=9420
 
 # Colors for terminal output
@@ -263,13 +263,6 @@ do_system_info() {
         "$(json_escape "$os_id")" "$(json_escape "$os_version")"
 }
 
-do_ping() {
-    local request_id="$1"
-    valid_request_id "$request_id" || { echo "ERROR:Invalid request ID"; return 1; }
-    printf '{"protocol_version":"%s","agent_version":"%s","status":"ok","operation":"ping","request_id":"%s"}\n' \
-        "$PROTOCOL_VERSION" "$AGENT_VERSION" "$(json_escape "$request_id")"
-}
-
 do_collect() {
     local collector="$1"
     local argument="$2"
@@ -442,15 +435,20 @@ main() {
     
     log_info "Connecting to host at ${YELLOW}${host_ip}:${port}${NC}..."
     
-    # Check if nc (netcat) is available
-    if ! command -v nc &>/dev/null; then
-        log_error "netcat (nc) is required but not installed."
-        log_info "Install it with: sudo apt install netcat-openbsd"
+    # CRITICAL FIX: Use bash's /dev/tcp for true bidirectional communication
+    # This eliminates the need for netcat and avoids all FIFO/pipe deadlocks
+    # The /dev/tcp pseudo-device provides direct socket access with proper I/O
+    
+    log_info "Establishing connection..."
+    
+    # Open bidirectional socket connection using bash's built-in /dev/tcp
+    # This creates a file descriptor that can be both read from and written to
+    if ! exec 3<>"/dev/tcp/${host_ip}/${port}" 2>/dev/null; then
+        log_error "Failed to connect to ${host_ip}:${port}"
+        log_info "Make sure the scanner is running and listening on port ${port}"
+        log_info "Check firewall settings on the Windows host"
         exit 1
     fi
-    
-    # Try to connect
-    log_info "Establishing connection..."
     
     log_success "Connected to host!"
     echo ""
@@ -463,43 +461,16 @@ main() {
     handshake=$(printf '{"protocol_version":"%s","agent_version":"%s","status":"ok","operation":"handshake","local_ip":"%s","hostname":"%s"}\n' \
         "$PROTOCOL_VERSION" "$AGENT_VERSION" "$(json_escape "$local_ip")" "$(json_escape "$(hostname)")")
     
-    # CRITICAL FIX: Use proper bidirectional communication
-    # The old approach used a subshell pipe which doesn't work for bidirectional I/O.
-    # 
-    # Solution: Use nc with file descriptors for proper bidirectional communication.
-    # We'll use a coprocess-like approach with named pipes.
-    
-    # Create FIFOs for bidirectional communication
-    local fifo_in="/tmp/cisscanner-agent-in.$$"
-    local fifo_out="/tmp/cisscanner-agent-out.$$"
-    mkfifo "$fifo_in" "$fifo_out"
-    
-    # Cleanup on exit
-    cleanup() {
-        rm -f "$fifo_in" "$fifo_out"
-        log_info "Connection closed"
-    }
-    trap cleanup EXIT
-    
-    # Start nc in background
-    # nc reads from fifo_in (commands from script) and writes to fifo_out (responses from host)
-    nc "$host_ip" "$port" < "$fifo_in" > "$fifo_out" &
-    local nc_pid=$!
-    
-    # Open FIFOs for reading/writing
-    exec 4<>"$fifo_in"   # Write commands to nc
-    exec 5<"$fifo_out"   # Read responses from nc
-    
-    # Send handshake
-    echo "$handshake" >&4
+    echo "$handshake" >&3
     
     # Give host a moment to process handshake
     sleep 0.5
     
-    # Main loop: read commands from host (via fifo_out), process them, send responses (via fifo_in)
+    # Main loop: read commands from host (via fd 3), process them, send responses (via fd 3)
+    # The /dev/tcp file descriptor supports both reading and writing on the same fd
     while true; do
-        # Read a line from nc (host commands)
-        if ! IFS= read -r command <&5; then
+        # Read a line from the socket (host commands)
+        if ! IFS= read -r command <&3; then
             break  # Connection closed
         fi
         
@@ -509,15 +480,12 @@ main() {
         # Process the command
         response=$(process_command "$command" 2>&1) || response='{"status":"error","error":"Command execution failed"}'
         
-        # Send response back to host
-        echo "$response" >&4
+        # Send response back to host (same fd 3)
+        echo "$response" >&3
     done
     
     # Cleanup
-    exec 4>&-
-    exec 5<&-
-    kill $nc_pid 2>/dev/null || true
-    wait $nc_pid 2>/dev/null || true
+    exec 3>&-
     
     # If we get here, connection closed
     log_info "Connection to host ended"
@@ -543,9 +511,10 @@ Examples:
   $0 192.168.1.100 9420 # Specify custom port
 
 Requirements:
-  - netcat (nc): sudo apt install netcat-openbsd
-  - Bash 4.0+
+  - Bash 4.0+ (with /dev/tcp support, which is standard)
   - Standard Linux utilities (stat, dpkg, systemctl, etc.)
+
+Note: No external dependencies required - uses bash built-in TCP support.
 EOF
     exit 2
 }

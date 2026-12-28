@@ -264,7 +264,7 @@ public:
             }
         }
         
-        // Now acquire lock for sending and waiting
+        // Now acquire lock for sending command
         std::unique_lock<std::mutex> lock(connection_.mutex);
         
         // Send command with newline
@@ -277,11 +277,17 @@ public:
             return false;
         }
         
+        // Release lock BEFORE waiting for response to avoid blocking reader thread
+        lock.unlock();
+        
         // Wait for response with matching request_id
         auto start = std::chrono::steady_clock::now();
         
         while (std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now() - start).count() < timeout_ms) {
+            
+            // Re-acquire lock to check queue
+            lock.lock();
             
             // Check if reader thread has queued a response
             while (!connection_.response_queue.empty()) {
@@ -309,10 +315,9 @@ public:
                 // (This handles race conditions from previous commands)
             }
             
-            // Small sleep to avoid busy-waiting
+            // Release lock before sleeping to allow reader thread to queue responses
             lock.unlock();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            lock.lock();
         }
         
         response = "Timeout waiting for response (request_id: " + request_id + ")";
