@@ -315,7 +315,7 @@ public:
             lock.lock();
         }
         
-        response = "Timeout waiting for response";
+        response = "Timeout waiting for response (request_id: " + request_id + ")";
         return false;
     }
 
@@ -480,13 +480,28 @@ bool ping_agent(AgentListener& listener, std::string& response) {
 }
 
 bool get_system_info(AgentListener& listener, std::string& os_id, std::string& os_version,
-                     std::string& hostname) {
+                     std::string& hostname, std::string& error) {
     const std::string request_id = make_request_id();
     std::string response;
-    if (!listener.send_command("system-info " + request_id, response)) return false;
-    return json_string_field(response, "os_id", os_id) &&
-           json_string_field(response, "os_version", os_version) &&
-           json_string_field(response, "hostname", hostname);
+    if (!listener.send_command("system-info " + request_id, response)) {
+        error = response;  // Use the error message from send_command
+        return false;
+    }
+    
+    if (!json_string_field(response, "os_id", os_id)) {
+        error = "Response missing os_id field";
+        return false;
+    }
+    if (!json_string_field(response, "os_version", os_version)) {
+        error = "Response missing os_version field";
+        return false;
+    }
+    if (!json_string_field(response, "hostname", hostname)) {
+        error = "Response missing hostname field";
+        return false;
+    }
+    
+    return true;
 }
 
 bool collect_value(AgentListener& listener,
@@ -559,8 +574,9 @@ cisscanner::AssessmentResult run_cis_assessment(AgentListener& listener,
     }
     
     // Get system info from agent
-    if (!get_system_info(listener, result.target_os, result.target_version, result.target_hostname)) {
-        result.message = "Could not get system info from agent.";
+    std::string system_info_error;
+    if (!get_system_info(listener, result.target_os, result.target_version, result.target_hostname, system_info_error)) {
+        result.message = "Could not get system info from agent: " + system_info_error;
         return result;
     }
     
