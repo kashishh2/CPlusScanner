@@ -137,6 +137,7 @@ struct AgentConnection {
     std::string remote_ip;
     std::string hostname;
     std::string agent_version;
+    bool agent_ready = false;  // True after handshake is processed
     
     // Command/response handling
     std::mutex mutex;
@@ -151,6 +152,7 @@ struct AgentConnection {
             socket = INVALID_SOCKET_VALUE;
         }
         connected = false;
+        agent_ready = false;
     }
 };
 
@@ -231,6 +233,15 @@ public:
         if (!connection_.connected) {
             response = "Agent not connected";
             return false;
+        }
+        
+        // Wait for agent to be ready (handshake processed)
+        {
+            std::lock_guard<std::mutex> lock(connection_.mutex);
+            if (!connection_.agent_ready) {
+                response = "Agent not ready (handshake not processed)";
+                return false;
+            }
         }
         
         // CRITICAL FIX: Extract request ID from command BEFORE acquiring lock
@@ -392,6 +403,11 @@ private:
         if (operation == "handshake") {
             connection_.agent_version = extract("agent_version");
             connection_.hostname = extract("hostname");
+            
+            // CRITICAL: Agent is now ready to receive commands
+            // Mark it as ready AFTER processing handshake
+            std::lock_guard<std::mutex> lock(connection_.mutex);
+            connection_.agent_ready = true;
         }
         
         // Queue response for send_command to pick up
