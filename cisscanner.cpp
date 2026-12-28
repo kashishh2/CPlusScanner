@@ -356,45 +356,40 @@ private:
         char buffer[4096];
         std::string partial;
         
-        while (connection_.connected && running_) {
-            fd_set readfds;
-            FD_ZERO(&readfds);
-            FD_SET(connection_.socket, &readfds);
+        while (true) {
+            // Check connection status under lock
+            {
+                std::lock_guard<std::mutex> lock(connection_.mutex);
+                if (!connection_.connected || !running_) break;
+            }
             
-            timeval tv{0, 500000}; // 500ms timeout
-#ifdef _WIN32
-            int select_result = select(0, &readfds, nullptr, nullptr, &tv);
-#else
-            int select_result = select(connection_.socket + 1, &readfds, nullptr, nullptr, &tv);
-#endif
-            
-            if (select_result > 0) {
-                int bytes = socket_recv(connection_.socket, buffer, sizeof(buffer) - 1, 0);
-                if (bytes > 0) {
-                    buffer[bytes] = '\0';
-                    partial.append(buffer, bytes);
+            int bytes = socket_recv(connection_.socket, buffer, sizeof(buffer) - 1, 0);
+            if (bytes > 0) {
+                buffer[bytes] = '\0';
+                partial.append(buffer, bytes);
+                
+                // Process complete lines
+                size_t pos;
+                while ((pos = partial.find('\n')) != std::string::npos) {
+                    std::string line = partial.substr(0, pos);
+                    partial = partial.substr(pos + 1);
                     
-                    // Process complete lines
-                    size_t pos;
-                    while ((pos = partial.find('\n')) != std::string::npos) {
-                        std::string line = partial.substr(0, pos);
-                        partial = partial.substr(pos + 1);
-                        
-                        // Trim whitespace
-                        size_t start = line.find_first_not_of(" \t\r\n");
-                        size_t end = line.find_last_not_of(" \t\r\n");
-                        if (start == std::string::npos) continue;  // Empty line
-                        line = line.substr(start, end - start + 1);
-                        
-                        // Parse handshake or response
-                        process_agent_message(line);
-                    }
-                } else if (bytes == 0) {
-                    break; // Connection closed
+                    // Trim whitespace
+                    size_t start = line.find_first_not_of(" \t\r\n");
+                    size_t end = line.find_last_not_of(" \t\r\n");
+                    if (start == std::string::npos) continue;  // Empty line
+                    line = line.substr(start, end - start + 1);
+                    
+                    // Parse handshake or response
+                    process_agent_message(line);
                 }
+            } else if (bytes <= 0) {
+                // Connection closed or error
+                break;
             }
         }
         
+        std::lock_guard<std::mutex> lock(connection_.mutex);
         connection_.connected = false;
     }
     
@@ -488,11 +483,6 @@ std::string make_request_id() {
 // ============================================================
 // Agent Communication (via reverse connection)
 // ============================================================
-
-bool ping_agent(AgentListener& listener, std::string& response) {
-    const std::string request_id = make_request_id();
-    return listener.send_command("ping " + request_id, response);
-}
 
 bool get_system_info(AgentListener& listener, std::string& os_id, std::string& os_version,
                      std::string& hostname, std::string& error) {
@@ -666,8 +656,6 @@ struct AppState {
     std::future<cisscanner::AssessmentResult> assessment_task;
 };
 
-bool non_empty(const char* value) { return value != nullptr && value[0] != '\0'; }
-
 void start_listener(AppState& state) {
     if (state.listener_running) {
         state.listener.stop();
@@ -785,7 +773,7 @@ void render_connection_tab(AppState& state) {
         ImGui::Separator();
         ImGui::Text("Connected Agent:");
         ImGui::Text("  IP: %s", state.listener.is_agent_connected() ? "connected" : "");
-        ImGui::Text("  Version: %s", "0.4.0");
+        ImGui::Text("  Version: %s", "0.5.0");
     }
     
     ImGui::Spacing();
@@ -793,8 +781,8 @@ void render_connection_tab(AppState& state) {
     ImGui::TextDisabled("Agent Setup Instructions:");
     ImGui::TextDisabled("1. Copy agent/cisscanner-agent.sh to the target VM");
     ImGui::TextDisabled("2. chmod +x cisscanner-agent.sh");
-    ImGui::TextDisabled("3. Install netcat: sudo apt install netcat-openbsd");
-    ImGui::TextDisabled("4. Run: ./cisscanner-agent.sh %s", state.host_ip.c_str());
+    ImGui::TextDisabled("3. Run: ./cisscanner-agent.sh %s", state.host_ip.c_str());
+    ImGui::TextDisabled("   (No additional dependencies needed - uses bash built-in TCP)");
 }
 
 void render_assessment_tab(AppState& state) {

@@ -9,7 +9,8 @@
 # The agent maintains a persistent connection. The host sends commands,
 # the agent executes them and returns results.
 
-set -euo pipefail
+# Note: NOT using 'set -e' because we need fine-grained error handling
+# and 'exec' can fail without killing the script
 
 PROTOCOL_VERSION="1"
 AGENT_VERSION="0.5.0"
@@ -26,6 +27,16 @@ log_info() { echo -e "${BLUE}[INFO]${NC} $1"; }
 log_success() { echo -e "${GREEN}[OK]${NC} $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC} $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
+
+# Cleanup function for signal handling
+cleanup() {
+    log_info "Shutting down agent..."
+    exec 3>&- 2>/dev/null || true
+    exit 0
+}
+
+# Set up signal handlers
+trap cleanup SIGINT SIGTERM
 
 # Get local IP address
 get_local_ip() {
@@ -354,11 +365,11 @@ process_command() {
     case "$operation" in
         ping)
             local request_id="${cmd_line#ping }"
-            do_ping "$request_id"
+            do_ping "$request_id" || echo '{"protocol_version":"1","agent_version":"'"$AGENT_VERSION"'","status":"error","operation":"ping","error":"Invalid request ID"}'
             ;;
         system-info)
             local request_id="${cmd_line#system-info }"
-            do_system_info "$request_id"
+            do_system_info "$request_id" || echo '{"protocol_version":"1","agent_version":"'"$AGENT_VERSION"'","status":"error","operation":"system_info","error":"Invalid request ID"}'
             ;;
         collect)
             # Format: collect <collector> <arg> [secondary] <request_id>
@@ -386,7 +397,7 @@ process_command() {
                 secondary=""
             fi
             
-            do_collect "$collector" "$arg" "$secondary" "$request_id"
+            do_collect "$collector" "$arg" "$secondary" "$request_id" || echo '{"protocol_version":"1","agent_version":"'"$AGENT_VERSION"'","status":"error","operation":"collect","error":"Command execution failed"}'
             ;;
         quit|exit)
             log_info "Host requested shutdown"
