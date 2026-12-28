@@ -472,7 +472,9 @@ main() {
     handshake=$(printf '{"protocol_version":"%s","agent_version":"%s","status":"ok","operation":"handshake","local_ip":"%s","hostname":"%s"}\n' \
         "$PROTOCOL_VERSION" "$AGENT_VERSION" "$(json_escape "$local_ip")" "$(json_escape "$(hostname)")")
     
+    log_info "Sending handshake..."
     echo "$handshake" >&3
+    log_success "Handshake sent"
     
     # Give host a moment to process handshake
     sleep 0.5
@@ -481,8 +483,8 @@ main() {
     # The /dev/tcp file descriptor supports both reading and writing on the same fd
     while true; do
         # Read a line from the socket (host commands)
-        # Use 'read -t' with timeout to allow periodic connection checks
-        if ! IFS= read -r -t 30 command <&3; then
+        # Use 'read -u 3' to read from file descriptor 3 with timeout
+        if ! IFS= read -r -t 30 -u 3 command; then
             local exit_code=$?
             if [[ $exit_code -gt 128 ]]; then
                 # Timeout - connection might be dead, but continue
@@ -496,14 +498,18 @@ main() {
         # Skip empty lines
         [[ -z "$command" ]] && continue
         
+        log_info "Received command: $command"
+        
         # Process the command
         response=$(process_command "$command" 2>&1) || response='{"status":"error","error":"Command execution failed"}'
         
         # Send response back to host (same fd 3)
+        log_info "Sending response..."
         echo "$response" >&3 || {
             log_error "Failed to send response - connection may be broken"
             break
         }
+        log_success "Response sent"
     done
     
     # Cleanup
