@@ -375,6 +375,12 @@ private:
                         std::string line = partial.substr(0, pos);
                         partial = partial.substr(pos + 1);
                         
+                        // Trim whitespace
+                        size_t start = line.find_first_not_of(" \t\r\n");
+                        size_t end = line.find_last_not_of(" \t\r\n");
+                        if (start == std::string::npos) continue;  // Empty line
+                        line = line.substr(start, end - start + 1);
+                        
                         // Parse handshake or response
                         process_agent_message(line);
                     }
@@ -400,14 +406,18 @@ private:
         };
         
         std::string operation = extract("operation");
+        
+        // CRITICAL: Check for handshake BEFORE acquiring lock
         if (operation == "handshake") {
             connection_.agent_version = extract("agent_version");
             connection_.hostname = extract("hostname");
             
-            // CRITICAL: Agent is now ready to receive commands
-            // Mark it as ready AFTER processing handshake
+            // Mark agent as ready AFTER processing handshake
             std::lock_guard<std::mutex> lock(connection_.mutex);
             connection_.agent_ready = true;
+            
+            // DO NOT queue handshake - it's not a command response
+            return;
         }
         
         // Queue response for send_command to pick up
