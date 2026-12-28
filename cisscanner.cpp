@@ -205,17 +205,34 @@ public:
     
     void stop() {
         running_ = false;
-        if (accept_thread_.joinable()) {
-            // Close listen socket to unblock accept()
-            if (listen_socket_ != INVALID_SOCKET_VALUE) {
+        
+        // Shut down client socket to unblock reader thread's recv()
+        if (connection_.socket != INVALID_SOCKET_VALUE) {
 #ifdef _WIN32
-                shutdown(listen_socket_, SD_BOTH);
+            shutdown(connection_.socket, SD_BOTH);
 #else
-                shutdown(listen_socket_, SHUT_RDWR);
+            shutdown(connection_.socket, SHUT_RDWR);
 #endif
-            }
+        }
+        
+        // Close listen socket to unblock accept()
+        if (listen_socket_ != INVALID_SOCKET_VALUE) {
+#ifdef _WIN32
+            shutdown(listen_socket_, SD_BOTH);
+#else
+            shutdown(listen_socket_, SHUT_RDWR);
+#endif
+        }
+        
+        // Join threads
+        if (accept_thread_.joinable()) {
             accept_thread_.join();
         }
+        if (reader_thread_.joinable()) {
+            reader_thread_.join();
+        }
+        
+        // Close sockets
         if (listen_socket_ != INVALID_SOCKET_VALUE) {
             close_socket(listen_socket_);
             listen_socket_ = INVALID_SOCKET_VALUE;
@@ -267,12 +284,18 @@ public:
         // Now acquire lock for sending command
         std::unique_lock<std::mutex> lock(connection_.mutex);
         
+        // CRITICAL FIX: Check socket is still valid before sending
+        if (connection_.socket == INVALID_SOCKET_VALUE) {
+            response = "Socket is invalid";
+            return false;
+        }
+        
         // Send command with newline
         command_with_newline_ = command + "\n";
         int sent = socket_send(connection_.socket, command_with_newline_.c_str(), 
                                (int)command_with_newline_.size(), 0);
         if (sent <= 0) {
-            response = "Failed to send command";
+            response = "Failed to send command (socket error)";
             connection_.connected = false;
             return false;
         }
@@ -315,6 +338,12 @@ public:
                 // (This handles race conditions from previous commands)
             }
             
+            // Check if connection is still alive
+            if (!connection_.connected) {
+                response = "Connection lost while waiting for response";
+                return false;
+            }
+            
             // Release lock before sleeping to allow reader thread to queue responses
             lock.unlock();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -336,18 +365,32 @@ private:
                 continue;
             }
             
+            // CRITICAL FIX: Join previous reader thread before closing connection
+            if (reader_thread_.joinable()) {
+                reader_thread_.join();
+            }
+            
             // Close previous connection if any
             connection_.close();
             
             connection_.socket = client;
             connection_.connected = true;
+            connection_.agent_ready = false;  // Reset for new connection
+            
+            // Clear any stale responses from previous connection
+            {
+                std::lock_guard<std::mutex> lock(connection_.mutex);
+                while (!connection_.response_queue.empty()) {
+                    connection_.response_queue.pop();
+                }
+            }
             
             // Get remote IP
             char ip_str[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &client_addr.sin_addr, ip_str, sizeof(ip_str));
             connection_.remote_ip = ip_str;
             
-            // Start reader thread
+            // Start new reader thread
             reader_thread_ = std::thread(&AgentListener::read_loop, this);
         }
     }
@@ -363,6 +406,8 @@ private:
                 if (!connection_.connected || !running_) break;
             }
             
+            // CRITICAL FIX: Use recv() which will return when socket is closed
+            // The stop() method now properly shuts down the socket to unblock this
             int bytes = socket_recv(connection_.socket, buffer, sizeof(buffer) - 1, 0);
             if (bytes > 0) {
                 buffer[bytes] = '\0';
@@ -383,8 +428,11 @@ private:
                     // Parse handshake or response
                     process_agent_message(line);
                 }
-            } else if (bytes <= 0) {
-                // Connection closed or error
+            } else if (bytes == 0) {
+                // Connection closed by peer
+                break;
+            } else {
+                // Error or socket was shut down
                 break;
             }
         }

@@ -481,8 +481,16 @@ main() {
     # The /dev/tcp file descriptor supports both reading and writing on the same fd
     while true; do
         # Read a line from the socket (host commands)
-        if ! IFS= read -r command <&3; then
-            break  # Connection closed
+        # Use 'read -t' with timeout to allow periodic connection checks
+        if ! IFS= read -r -t 30 command <&3; then
+            local exit_code=$?
+            if [[ $exit_code -gt 128 ]]; then
+                # Timeout - connection might be dead, but continue
+                continue
+            else
+                # EOF or error - connection closed
+                break
+            fi
         fi
         
         # Skip empty lines
@@ -492,7 +500,10 @@ main() {
         response=$(process_command "$command" 2>&1) || response='{"status":"error","error":"Command execution failed"}'
         
         # Send response back to host (same fd 3)
-        echo "$response" >&3
+        echo "$response" >&3 || {
+            log_error "Failed to send response - connection may be broken"
+            break
+        }
     done
     
     # Cleanup
