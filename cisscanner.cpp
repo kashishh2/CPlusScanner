@@ -233,7 +233,28 @@ public:
             return false;
         }
         
-        std::lock_guard<std::mutex> lock(connection_.mutex);
+        // CRITICAL FIX: Extract request ID from command BEFORE acquiring lock
+        // Format: "<operation> <request_id>" or "collect <collector> <arg> [secondary] <request_id>"
+        std::string request_id;
+        {
+            std::istringstream iss(command);
+            std::string op, arg1;
+            iss >> op >> arg1;
+            
+            if (op == "collect") {
+                // For collect: last token is request_id
+                std::string token;
+                while (iss >> token) {
+                    request_id = token;  // Keep overwriting to get last token
+                }
+            } else {
+                // For ping/system-info: second token is request_id
+                request_id = arg1;
+            }
+        }
+        
+        // Now acquire lock for sending and waiting
+        std::unique_lock<std::mutex> lock(connection_.mutex);
         
         // Send command with newline
         command_with_newline_ = command + "\n";
@@ -245,21 +266,42 @@ public:
             return false;
         }
         
-        // Wait for response - check the response queue first (populated by reader thread)
+        // Wait for response with matching request_id
         auto start = std::chrono::steady_clock::now();
         
         while (std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now() - start).count() < timeout_ms) {
             
             // Check if reader thread has queued a response
-            if (!connection_.response_queue.empty()) {
-                response = connection_.response_queue.front();
+            while (!connection_.response_queue.empty()) {
+                std::string queued_response = connection_.response_queue.front();
                 connection_.response_queue.pop();
-                return true;
+                
+                // Extract request_id from response
+                std::string response_request_id;
+                size_t pos = queued_response.find("\"request_id\":\"");
+                if (pos != std::string::npos) {
+                    pos += 15;  // Length of "\"request_id\":\""
+                    size_t end = queued_response.find('"', pos);
+                    if (end != std::string::npos) {
+                        response_request_id = queued_response.substr(pos, end - pos);
+                    }
+                }
+                
+                // If this is our response, return it
+                if (response_request_id == request_id) {
+                    response = queued_response;
+                    return true;
+                }
+                
+                // Otherwise, it's a stale response - discard it and continue checking
+                // (This handles race conditions from previous commands)
             }
             
             // Small sleep to avoid busy-waiting
+            lock.unlock();
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            lock.lock();
         }
         
         response = "Timeout waiting for response";
