@@ -1,30 +1,33 @@
 # CPlusScanner — CIS Ubuntu Linux 22.04 LTS Scanner
 
-A single-executable CIS benchmark scanner with a graphical UI that connects to your Ubuntu VM via SSH and runs CIS controls remotely.
+A single-executable CIS benchmark scanner with a graphical UI. Uses a **reverse connection** architecture — the agent on your VM connects *out* to the host, so no SSH server or key setup is needed on the VM.
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────┐
-│  HOST (Windows/Linux)                                    │
-│                                                          │
-│  cisscanner-scanner.exe  (single unified executable)     │
-│  ┌──────────┐  ┌──────────────┐  ┌───────────────────┐ │
-│  │  ImGui   │  │  Assessment  │  │  SSH Controller   │ │
-│  │  UI      │──│  Engine      │──│  (built-in)       │ │
-│  └──────────┘  └──────────────┘  └────────┬──────────┘ │
-└────────────────────────────────────────────┼────────────┘
-                                             │ SSH
-┌────────────────────────────────────────────┼────────────┐
-│  TARGET VM (Ubuntu 22.04)                  │             │
-│                                            ▼             │
-│  ┌─────────────────────────────────────────────────────┐ │
-│  │  cisscanner-agent.sh  (bash script, no deps needed) │ │
-│  │  - ping        → connectivity check                 │ │
-│  │  - system-info → OS/version/hostname               │ │
-│  │  - collect     → run CIS check collectors           │ │
-│  └─────────────────────────────────────────────────────┘ │
-└──────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│  HOST (Windows)                                                  │
+│  ┌─────────────────────────────────────────────────────────────┐│
+│  │  cisscanner-scanner.exe  (single unified executable)        ││
+│  │  ┌──────────┐  ┌──────────────┐  ┌───────────────────────┐ ││
+│  │  │  ImGui   │  │  Assessment  │  │  TCP Listener         │ ││
+│  │  │  UI      │──│  Engine      │──│  (port 9420)          │ ││
+│  │  └──────────┘  └──────────────┘  └───────────┬───────────┘ ││
+│  └───────────────────────────────────────────────┼─────────────┘│
+└──────────────────────────────────────────────────┼───────────────┘
+                                                   │
+                              Agent connects OUT   │
+                              (no SSH needed)      │
+                                                   ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  TARGET VM (Ubuntu 22.04)                                        │
+│  ┌─────────────────────────────────────────────────────────────┐│
+│  │  cisscanner-agent.sh  (bash script)                         ││
+│  │  - Connects to host on port 9420                            ││
+│  │  - Receives CIS check commands                              ││
+│  │  - Returns JSON results                                     ││
+│  └─────────────────────────────────────────────────────────────┘│
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## Quick Start
@@ -42,23 +45,40 @@ The executable will be at `build/cisscanner-scanner.exe` (Windows) or `build/cis
 
 ```bash
 # Copy the agent script to your VM
-scp agent/cisscanner-agent.sh user@your-vm:/usr/local/bin/
+scp agent/cisscanner-agent.sh user@your-vm:~/
 
 # Make it executable
-ssh user@your-vm "chmod +x /usr/local/bin/cisscanner-agent.sh"
+chmod +x cisscanner-agent.sh
 ```
 
-That's it! No compilation, no dependencies — just bash.
+**VM requirement:** Install netcat (for the TCP connection):
+```bash
+sudo apt install netcat-openbsd
+```
 
 ### 3. Run the Scanner
 
+**On the host:**
+1. Launch `cisscanner-scanner.exe`
+2. Go to the **Connection** tab
+3. Click **"Start Listening"** — the UI shows your host IP (e.g., `192.168.1.100`)
+4. Status shows "WAITING FOR AGENT..."
+
+**On the VM:**
 ```bash
-./build/cisscanner-scanner
+# Option 1: Pass host IP as argument
+./cisscanner-agent.sh 192.168.1.100
+
+# Option 2: Interactive (prompts for host IP)
+./cisscanner-agent.sh
 ```
 
-1. **Connection tab**: Enter your VM's IP, SSH username, and private key path
-2. Click **Connect to VM**
-3. **CIS Assessment tab**: Select a profile and click **Run Assessment**
+The agent connects to the host. The UI updates to **"AGENT CONNECTED"**.
+
+**Run the scan:**
+1. Go to the **CIS Assessment** tab
+2. Select a profile and click **Run Assessment**
+3. Results appear in the UI
 4. **Report tab**: Export results as HTML
 
 ## CIS Benchmark Coverage
@@ -101,29 +121,30 @@ The bash agent supports these read-only collectors:
 
 ### Host (scanner machine)
 - Windows 10/11 or Linux
-- SSH client (`ssh` in PATH)
 - CMake 3.20+ and a C++17 compiler (to build)
+- No SSH client needed — uses TCP listener
 
 ### Target VM
 - Ubuntu 22.04 LTS
-- SSH server running
 - Bash shell (default)
-- No additional packages needed for the agent
+- `netcat-openbsd` (`sudo apt install netcat-openbsd`)
+- **No SSH server needed** — agent connects outbound
 
 ## Project Structure
 
 ```
 CPlusScanner/
-├── cisscanner.cpp          # Unified executable (UI + engine + SSH)
+├── cisscanner.cpp          # Unified executable (UI + engine + TCP listener)
 ├── assessment.cpp          # CIS rule engine + built-in rules
 ├── agent/
-│   └── cisscanner-agent.sh # Deploy to VM (bash script)
+│   └── cisscanner-agent.sh # Deploy to VM (bash script, reverse connection)
 ├── include/
 │   ├── assessment.hpp      # Assessment types and API
 │   ├── input_validation.hpp
 │   └── protocol.hpp
 ├── tests/                  # Unit tests
 ├── CMakeLists.txt
+├── activity-logs/          # Development logs
 └── examples/
     └── demo-rule-pack.tsv  # Example external rule pack
 ```
@@ -131,6 +152,23 @@ CPlusScanner/
 ## Security Notes
 
 - The agent script is **read-only** — it cannot modify the target system
-- All SSH connections use key-based authentication only (no passwords)
+- The agent connects **outbound** to the host — no inbound ports on the VM
 - The scanner never executes arbitrary commands on the VM — only the predefined collectors
 - Input validation prevents command injection in all collector arguments
+- All communication is over a single persistent TCP connection
+
+## Troubleshooting
+
+**Agent can't connect:**
+- Verify the host IP shown in the scanner UI
+- Check firewall on host allows port 9420
+- Ensure both machines are on the same network
+
+**"netcat: command not found":**
+```bash
+sudo apt install netcat-openbsd
+```
+
+**Agent disconnects immediately:**
+- Check that the scanner is still listening
+- Verify no firewall is blocking the connection
