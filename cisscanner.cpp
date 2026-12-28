@@ -207,12 +207,16 @@ public:
         running_ = false;
         
         // Shut down client socket to unblock reader thread's recv()
-        if (connection_.socket != INVALID_SOCKET_VALUE) {
+        // Must hold mutex to safely read socket value
+        {
+            std::lock_guard<std::mutex> lock(connection_.mutex);
+            if (connection_.socket != INVALID_SOCKET_VALUE) {
 #ifdef _WIN32
-            shutdown(connection_.socket, SD_BOTH);
+                shutdown(connection_.socket, SD_BOTH);
 #else
-            shutdown(connection_.socket, SHUT_RDWR);
+                shutdown(connection_.socket, SHUT_RDWR);
 #endif
+            }
         }
         
         // Close listen socket to unblock accept()
@@ -370,22 +374,23 @@ private:
                 reader_thread_.join();
             }
             
-            // Close previous connection if any
+            // Close previous connection if any (this acquires mutex internally)
             connection_.close();
             
-            connection_.socket = client;
-            connection_.connected = true;
-            connection_.agent_ready = false;  // Reset for new connection
-            
-            // Clear any stale responses from previous connection
+            // CRITICAL FIX: Set connection fields under mutex to avoid race with reader thread
             {
                 std::lock_guard<std::mutex> lock(connection_.mutex);
+                connection_.socket = client;
+                connection_.connected = true;
+                connection_.agent_ready = false;  // Reset for new connection
+                
+                // Clear any stale responses from previous connection
                 while (!connection_.response_queue.empty()) {
                     connection_.response_queue.pop();
                 }
             }
             
-            // Get remote IP
+            // Get remote IP (doesn't need mutex - local variable)
             char ip_str[INET_ADDRSTRLEN];
             inet_ntop(AF_INET, &client_addr.sin_addr, ip_str, sizeof(ip_str));
             connection_.remote_ip = ip_str;
@@ -400,15 +405,16 @@ private:
         std::string partial;
         
         while (true) {
-            // Check connection status under lock
+            // CRITICAL FIX: Check connection status AND get socket under same lock
+            socket_t sock;
             {
                 std::lock_guard<std::mutex> lock(connection_.mutex);
                 if (!connection_.connected || !running_) break;
+                sock = connection_.socket;
             }
             
-            // CRITICAL FIX: Use recv() which will return when socket is closed
-            // The stop() method now properly shuts down the socket to unblock this
-            int bytes = socket_recv(connection_.socket, buffer, sizeof(buffer) - 1, 0);
+            // Use local copy of socket - safe to use outside lock
+            int bytes = socket_recv(sock, buffer, sizeof(buffer) - 1, 0);
             if (bytes > 0) {
                 buffer[bytes] = '\0';
                 partial.append(buffer, bytes);
