@@ -263,6 +263,13 @@ do_system_info() {
         "$(json_escape "$os_id")" "$(json_escape "$os_version")"
 }
 
+do_ping() {
+    local request_id="$1"
+    valid_request_id "$request_id" || { echo "ERROR:Invalid request ID"; return 1; }
+    printf '{"protocol_version":"%s","agent_version":"%s","status":"ok","operation":"ping","request_id":"%s"}\n' \
+        "$PROTOCOL_VERSION" "$AGENT_VERSION" "$(json_escape "$request_id")"
+}
+
 do_collect() {
     local collector="$1"
     local argument="$2"
@@ -474,8 +481,19 @@ main() {
     
     # Connect using nc and process commands
     # The connection stays open, we read commands line by line
+    # 
+    # BUG FIX: The old implementation had a race condition where nc would start
+    # reading from the pipe before the subshell finished writing the handshake.
+    # This caused the host to receive the handshake and immediately send
+    # multiple system-info commands before the agent was ready to process them.
+    # 
+    # Solution: Use a coprocess or ensure proper synchronization. For now,
+    # we'll add a small delay after handshake to ensure host is ready.
+    
     (
         echo "$handshake"
+        # Give the host a moment to process the handshake
+        sleep 0.5
         # Read commands from nc (which comes from host) and process them
         while IFS= read -r command; do
             response=$(process_command "$command" 2>&1) || response='{"status":"error","error":"Command execution failed"}'

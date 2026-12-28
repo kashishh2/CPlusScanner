@@ -245,43 +245,21 @@ public:
             return false;
         }
         
-        // Wait for response (simple polling for now)
+        // Wait for response - check the response queue first (populated by reader thread)
         auto start = std::chrono::steady_clock::now();
-        std::string buffer;
         
         while (std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now() - start).count() < timeout_ms) {
             
-            // Check for available data
-            fd_set readfds;
-            FD_ZERO(&readfds);
-            FD_SET(connection_.socket, &readfds);
-            
-            timeval tv{0, 100000}; // 100ms timeout
-#ifdef _WIN32
-            int select_result = select(0, &readfds, nullptr, nullptr, &tv);
-#else
-            int select_result = select(connection_.socket + 1, &readfds, nullptr, nullptr, &tv);
-#endif
-            
-            if (select_result > 0 && FD_ISSET(connection_.socket, &readfds)) {
-                char buf[4096];
-                int bytes = socket_recv(connection_.socket, buf, sizeof(buf) - 1, 0);
-                if (bytes > 0) {
-                    buf[bytes] = '\0';
-                    buffer.append(buf, bytes);
-                    
-                    // Check if we have a complete line
-                    if (buffer.find('\n') != std::string::npos) {
-                        response = buffer.substr(0, buffer.find('\n'));
-                        return true;
-                    }
-                } else if (bytes == 0) {
-                    response = "Agent disconnected";
-                    connection_.connected = false;
-                    return false;
-                }
+            // Check if reader thread has queued a response
+            if (!connection_.response_queue.empty()) {
+                response = connection_.response_queue.front();
+                connection_.response_queue.pop();
+                return true;
             }
+            
+            // Small sleep to avoid busy-waiting
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         
         response = "Timeout waiting for response";
