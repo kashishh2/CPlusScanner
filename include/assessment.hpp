@@ -59,9 +59,11 @@ struct AssessmentRequest {
     std::string profile;
     int port = 22;
     int timeout_seconds = 20;
+    bool use_builtin_cis = false;  // Use built-in CIS Ubuntu 22.04 rules
 };
 
 bool load_rule_pack(const std::string& path, RulePack& pack, std::string& error);
+bool load_builtin_cis_ubuntu_2204(RulePack& pack, std::string& error);
 const char* assessment_status_name(AssessmentStatus status);
 std::string render_assessment_report_html(const AssessmentResult& result);
 bool save_assessment_report_html(const AssessmentResult& result,

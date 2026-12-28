@@ -32,8 +32,9 @@ struct AppState {
     int selected_profile = 0;
     char rule_pack_path[512] = "";
     char report_path[512] = "CPlusScanner-assessment.html";
-    std::string assessment_status = "Choose an external rule pack to begin.";
+    std::string assessment_status = "Choose a rule pack source to begin.";
     bool assessment_running = false;
+    bool use_builtin_cis = true;  // Default to built-in CIS Ubuntu 22.04
     cisscanner::AssessmentResult assessment_result;
     std::future<cisscanner::AssessmentResult> assessment_task;
 };
@@ -142,8 +143,8 @@ void start_assessment(AppState& state) {
         state.assessment_status = "Connect to the target before running an assessment.";
         return;
     }
-    if (!non_empty(state.rule_pack_path)) {
-        state.assessment_status = "Choose a local rule pack. CIS-derived rules are not bundled with this app.";
+    if (!state.use_builtin_cis && !non_empty(state.rule_pack_path)) {
+        state.assessment_status = "Choose a local rule pack or enable the built-in CIS option.";
         return;
     }
     static const char* profiles[] = {
@@ -157,6 +158,7 @@ void start_assessment(AppState& state) {
     request.known_hosts_file = state.form.known_hosts;
     request.rule_pack_file = state.rule_pack_path;
     request.profile = profiles[state.selected_profile];
+    request.use_builtin_cis = state.use_builtin_cis;
     if (!parse_bounded_decimal(state.form.port, 1, 65535, request.port) ||
         !parse_bounded_decimal(state.form.timeout, 1, 300, request.timeout_seconds)) {
         state.assessment_status = "Enter a valid SSH port and timeout on the Connection tab.";
@@ -164,7 +166,9 @@ void start_assessment(AppState& state) {
     }
     state.assessment_running = true;
     state.assessment_result = {};
-    state.assessment_status = "Checking target version and collecting read-only evidence...";
+    state.assessment_status = state.use_builtin_cis 
+        ? "Running built-in CIS Ubuntu 22.04 assessment..." 
+        : "Checking target version and collecting read-only evidence...";
     try {
         state.assessment_task = std::async(std::launch::async, [request = std::move(request)]() {
             return cisscanner::run_assessment(request);
@@ -178,19 +182,37 @@ void start_assessment(AppState& state) {
 void render_assessment(AppState& state) {
     ImGui::TextUnformatted("CIS ASSESSMENT");
     ImGui::Separator();
-    ImGui::TextWrapped("Rule packs are loaded from files outside this repository. Each pack targets an exact operating system and version; Ubuntu 22.04 rules are not assumed valid on other releases.");
+    ImGui::TextWrapped("Select a rule source and profile. The built-in option uses CIS Ubuntu Linux 22.04 LTS Benchmark v3.0.0 controls.");
+    ImGui::Spacing();
+    
+    // Rule source selection
+    ImGui::TextUnformatted("Rule Source");
+    ImGui::RadioButton("Built-in CIS Ubuntu 22.04 LTS v3.0.0", &state.use_builtin_cis, true);
+    ImGui::SameLine();
+    ImGui::RadioButton("External rule pack file", &state.use_builtin_cis, false);
+    ImGui::Spacing();
+    
     ImGui::TextUnformatted("Assessment option");
-    ImGui::TextDisabled("Ubuntu Linux 22.04 LTS — CIS Benchmark metadata v2.0.0 (external rule pack required)");
+    if (state.use_builtin_cis) {
+        ImGui::TextDisabled("CIS Ubuntu Linux 22.04 LTS Benchmark v3.0.0 — built-in controls");
+    } else {
+        ImGui::TextDisabled("Ubuntu Linux 22.04 LTS — CIS Benchmark metadata v2.0.0 (external rule pack required)");
+    }
+    
     static const char* profiles[] = {
         cisscanner::kProfileLevel1Server, cisscanner::kProfileLevel2Server,
         cisscanner::kProfileLevel1Workstation, cisscanner::kProfileLevel2Workstation
     };
     ImGui::SetNextItemWidth(360);
     ImGui::Combo("Profile", &state.selected_profile, profiles, IM_ARRAYSIZE(profiles));
-    ImGui::TextUnformatted("External rule pack path");
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##external_rule_pack", "Path to local .tsv rule pack",
-                             state.rule_pack_path, sizeof(state.rule_pack_path));
+    
+    if (!state.use_builtin_cis) {
+        ImGui::TextUnformatted("External rule pack path");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::InputTextWithHint("##external_rule_pack", "Path to local .tsv rule pack",
+                                 state.rule_pack_path, sizeof(state.rule_pack_path));
+    }
+    
     ImGui::TextDisabled("Read-only collectors only; the rule pack cannot execute arbitrary shell commands.");
     ImGui::BeginDisabled(state.assessment_running || state.connection != ConnectionState::Connected);
     if (ImGui::Button("Run assessment", ImVec2(190, 40))) start_assessment(state);

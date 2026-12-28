@@ -229,6 +229,125 @@ std::string collect_value(const std::string& collector,
         return {};
 #endif
     }
+    if (collector == "file_content") {
+        // Read a specific line/pattern from a file. Returns the matching line or "not-found".
+        if (argument.front() != '/') {
+            error = "File path must be absolute.";
+            return {};
+        }
+        std::ifstream input(argument);
+        if (!input) {
+            error = "Could not read the requested file.";
+            return {};
+        }
+        std::string line;
+        std::string result = "not-found";
+        while (std::getline(input, line)) {
+            // Skip comments and empty lines
+            if (line.empty() || line[0] == '#') continue;
+            // Check if line contains the secondary argument (the pattern to match)
+            if (secondary.empty() || line.find(secondary) != std::string::npos) {
+                result = line;
+                break;
+            }
+        }
+        ok = true;
+        return result;
+    }
+    if (collector == "service_enabled") {
+        // Check if a systemd service is enabled and/or active
+#ifdef __linux__
+        if (secondary.empty()) {
+            error = "service_enabled requires a secondary argument: 'enabled', 'active', or 'both'.";
+            return {};
+        }
+        // Validate service name (alphanumeric, dash, underscore, dot, @)
+        for (unsigned char c : argument) {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '-' || c == '_' || c == '.' || c == '@')) {
+                error = "Invalid service name.";
+                return {};
+            }
+        }
+        std::string status = "unknown";
+        // Check enabled status via systemctl
+        {
+            std::string cmd = "systemctl is-enabled " + argument + " 2>/dev/null";
+            FILE* pipe = popen(cmd.c_str(), "r");
+            if (pipe) {
+                char buffer[128]{};
+                if (fgets(buffer, sizeof(buffer), pipe)) {
+                    std::string enabled(buffer);
+                    while (!enabled.empty() && (enabled.back() == '\n' || enabled.back() == '\r'))
+                        enabled.pop_back();
+                    if (enabled == "enabled") status = "enabled";
+                    else if (enabled == "disabled") status = "disabled";
+                    else status = enabled;
+                }
+                pclose(pipe);
+            }
+        }
+        // Check active status via systemctl
+        std::string active_status = "unknown";
+        {
+            std::string cmd = "systemctl is-active " + argument + " 2>/dev/null";
+            FILE* pipe = popen(cmd.c_str(), "r");
+            if (pipe) {
+                char buffer[128]{};
+                if (fgets(buffer, sizeof(buffer), pipe)) {
+                    std::string active(buffer);
+                    while (!active.empty() && (active.back() == '\n' || active.back() == '\r'))
+                        active.pop_back();
+                    active_status = active;
+                }
+                pclose(pipe);
+            }
+        }
+        ok = true;
+        if (secondary == "enabled") return status;
+        if (secondary == "active") return active_status;
+        if (secondary == "both") return status + "/" + active_status;
+        error = "Invalid secondary argument for service_enabled. Use 'enabled', 'active', or 'both'.";
+        return {};
+#else
+        error = "Service status collection is only supported on Linux.";
+        return {};
+#endif
+    }
+    if (collector == "kernel_module") {
+        // Check if a kernel module is loaded
+#ifdef __linux__
+        for (unsigned char c : argument) {
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '-' || c == '_')) {
+                error = "Invalid kernel module name.";
+                return {};
+            }
+        }
+        std::ifstream lsmod("/proc/modules");
+        if (!lsmod) {
+            error = "Could not read /proc/modules.";
+            return {};
+        }
+        std::string line;
+        while (std::getline(lsmod, line)) {
+            // Module name is the first field
+            auto space = line.find(' ');
+            if (space != std::string::npos) {
+                std::string mod_name = line.substr(0, space);
+                if (mod_name == argument) {
+                    ok = true;
+                    return "loaded";
+                }
+            }
+        }
+        ok = true;
+        return "not-loaded";
+#else
+        error = "Kernel module check is only supported on Linux.";
+        return {};
+#endif
+    }
     error = "Unknown collector type.";
     return {};
 }

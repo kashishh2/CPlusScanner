@@ -243,7 +243,11 @@ bool run_ssh(const std::vector<std::string>& arguments, int timeout_seconds,
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     // Cancel a blocked read if an unexpected descendant retained the pipe.
-    CancelSynchronousIo(static_cast<HANDLE>(reader.native_handle()));
+    // On MinGW, native_handle() returns unsigned long long, not HANDLE.
+#ifdef _WIN32
+    CancelSynchronousIo(reinterpret_cast<HANDLE>(
+        static_cast<unsigned long long>(reader.native_handle())));
+#endif
     reader.join();
     CloseHandle(read_pipe);
 
@@ -478,9 +482,18 @@ cisscanner::AssessmentResult cisscanner::run_assessment(const AssessmentRequest&
     AssessmentResult result;
     result.selected_profile = request.profile;
     std::string error;
-    if (!load_rule_pack(request.rule_pack_file, result.pack, error)) {
-        result.message = error;
-        return result;
+    
+    // Load rule pack - either built-in CIS or external file
+    if (request.use_builtin_cis) {
+        if (!load_builtin_cis_ubuntu_2204(result.pack, error)) {
+            result.message = error;
+            return result;
+        }
+    } else {
+        if (!load_rule_pack(request.rule_pack_file, result.pack, error)) {
+            result.message = error;
+            return result;
+        }
     }
     if (request.host.empty() || request.user.empty() || request.identity_file.empty() ||
         request.port < 1 || request.port > 65535 || request.timeout_seconds < 1 ||
