@@ -1,6 +1,9 @@
 // CPlusScanner - Unified CIS Scanner Application
-// Single executable: UI + Assessment Engine + SSH Controller
+// Single executable: UI + Assessment Engine + Agent Listener
 // Scans Ubuntu Linux VMs against CIS Benchmark v3.0.0
+//
+// Architecture: The host LISTENS for the agent to connect (reverse connection).
+// The agent on the VM connects OUT to this host - no SSH needed on the VM.
 
 #include "assessment.hpp"
 #include "input_validation.hpp"
@@ -11,283 +14,380 @@
 #include <backends/imgui_impl_sdlrenderer3.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <exception>
-#include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
-#include <limits>
+#include <mutex>
+#include <queue>
 #include <random>
 #include <sstream>
 #include <string>
 #include <thread>
-#include <utility>
 #include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "iphlpapi.lib")
 #else
+#include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
+#include <cstring>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 #endif
 
 namespace {
 
 // ============================================================
-// SSH Execution Layer
+// Network Layer - Cross-platform socket helpers
 // ============================================================
 
-std::string make_request_id() {
-    static constexpr char hex[] = "0123456789abcdef";
-    std::random_device random;
-    std::string value = "req-";
-    for (int i = 0; i < 16; ++i) {
-        value += hex[random() & 0x0f];
-    }
-    return value;
-}
-
-bool valid_host(const std::string& value) {
-    if (value.empty() || value.front() == '-') return false;
-    for (const unsigned char c : value) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '.' || c == '-' ||
-              c == '_' || c == ':' || c == '[' || c == ']' || c == '%')) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool valid_user(const std::string& value) {
-    if (value.empty() || value.front() == '-') return false;
-    for (const unsigned char c : value) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '.' || c == '_' ||
-              c == '-' || c == '\\')) {
-            return false;
-        }
-    }
-    return true;
-}
-
 #ifdef _WIN32
-std::wstring utf8_to_wide(const std::string& value) {
-    const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
-                                           value.c_str(), -1, nullptr, 0);
-    if (length <= 0) return {};
-    std::wstring result(static_cast<std::size_t>(length), L'\0');
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.c_str(), -1,
-                            result.data(), length) <= 0) {
-        return {};
-    }
-    result.pop_back();
-    return result;
-}
-
-std::wstring quote_windows_argument(const std::wstring& argument) {
-    std::wstring quoted = L"\"";
-    std::size_t backslashes = 0;
-    for (const wchar_t character : argument) {
-        if (character == L'\\') {
-            ++backslashes;
-        } else if (character == L'"') {
-            quoted.append(backslashes * 2 + 1, L'\\');
-            quoted += character;
-            backslashes = 0;
-        } else {
-            quoted.append(backslashes, L'\\');
-            backslashes = 0;
-            quoted += character;
-        }
-    }
-    quoted.append(backslashes * 2, L'\\');
-    quoted += L'"';
-    return quoted;
-}
-
-bool run_ssh(const std::vector<std::string>& arguments, int timeout_seconds,
-             std::string& output) {
-    constexpr std::size_t kMaxResponseBytes = 65536;
-    output.clear();
-    output.reserve(kMaxResponseBytes);
-
-    std::wstring command = L"ssh";
-    for (const auto& argument : arguments) {
-        const std::wstring wide_argument = utf8_to_wide(argument);
-        if (wide_argument.empty()) return false;
-        command += L" " + quote_windows_argument(wide_argument);
-    }
-
-    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
-    HANDLE read_pipe = nullptr;
-    HANDLE write_pipe = nullptr;
-
-    if (!CreatePipe(&read_pipe, &write_pipe, &security, 0)) return false;
-    if (!SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0)) {
-        CloseHandle(read_pipe);
-        CloseHandle(write_pipe);
-        return false;
-    }
-
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdOutput = write_pipe;
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-
-    PROCESS_INFORMATION process{};
-    const BOOL created = CreateProcessW(
-        nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-        nullptr, nullptr, &startup, &process);
-    CloseHandle(write_pipe);
-
-    if (!created) {
-        CloseHandle(read_pipe);
-        return false;
-    }
-
-    bool output_too_large = false;
-    std::thread reader;
-    try {
-        reader = std::thread([&]() {
-            char buffer[4096];
-            DWORD bytes_read = 0;
-            while (ReadFile(read_pipe, buffer, sizeof(buffer), &bytes_read, nullptr) &&
-                   bytes_read > 0) {
-                if (bytes_read <= kMaxResponseBytes - output.size()) output.append(buffer, bytes_read);
-                else output_too_large = true;
-            }
-        });
-    } catch (...) {
-        TerminateProcess(process.hProcess, 125);
-        WaitForSingleObject(process.hProcess, INFINITE);
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-        CloseHandle(read_pipe);
-        return false;
-    }
-
-    const DWORD wait_result = WaitForSingleObject(
-        process.hProcess, static_cast<DWORD>(timeout_seconds * 1000));
-    if (wait_result == WAIT_TIMEOUT || wait_result == WAIT_FAILED) {
-        TerminateProcess(process.hProcess, 124);
-        WaitForSingleObject(process.hProcess, INFINITE);
-    }
-
-    DWORD exit_code = 1;
-    const BOOL got_exit_code = GetExitCodeProcess(process.hProcess, &exit_code);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    reader.join();
-    CloseHandle(read_pipe);
-
-    if (wait_result == WAIT_TIMEOUT || wait_result == WAIT_FAILED) return false;
-    return wait_result == WAIT_OBJECT_0 && got_exit_code && exit_code == 0 && !output_too_large;
-}
+using socket_t = SOCKET;
+constexpr socket_t INVALID_SOCKET_VALUE = INVALID_SOCKET;
+void close_socket(socket_t s) { closesocket(s); }
+int socket_recv(socket_t s, char* buf, int len, int flags) { return recv(s, buf, len, flags); }
+int socket_send(socket_t s, const char* buf, int len, int flags) { return send(s, buf, len, flags); }
 #else
-bool run_ssh(const std::vector<std::string>& arguments, int timeout_seconds,
-             std::string& output) {
-    constexpr std::size_t kMaxResponseBytes = 65536;
-    output.clear();
-    output.reserve(kMaxResponseBytes);
+using socket_t = int;
+constexpr socket_t INVALID_SOCKET_VALUE = -1;
+void close_socket(socket_t s) { ::close(s); }
+int socket_recv(socket_t s, char* buf, int len, int flags) { return ::recv(s, buf, len, flags); }
+int socket_send(socket_t s, const char* buf, int len, int flags) { return ::send(s, buf, len, flags); }
+#endif
 
-    std::vector<char*> child_arguments;
-    child_arguments.reserve(arguments.size() + 2);
-    child_arguments.push_back(const_cast<char*>("ssh"));
-    for (const auto& argument : arguments) {
-        child_arguments.push_back(const_cast<char*>(argument.c_str()));
+void init_network() {
+#ifdef _WIN32
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+}
+
+std::string get_local_ip() {
+#ifdef _WIN32
+    // Use GetAdaptersInfo to find local IP
+    IP_ADAPTER_INFO* adapter_info = nullptr;
+    DWORD buffer_size = 0;
+    
+    if (GetAdaptersInfo(adapter_info, &buffer_size) == ERROR_BUFFER_OVERFLOW) {
+        adapter_info = (IP_ADAPTER_INFO*)malloc(buffer_size);
     }
-    child_arguments.push_back(nullptr);
-
-    int pipe_fds[2];
-    if (pipe(pipe_fds) != 0) return false;
-
-    const pid_t child = fork();
-    if (child < 0) {
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        return false;
-    }
-
-    if (child == 0) {
-        if (dup2(pipe_fds[1], STDOUT_FILENO) < 0) _exit(126);
-        close(pipe_fds[0]);
-        close(pipe_fds[1]);
-        execvp("ssh", child_arguments.data());
-        _exit(127);
-    }
-
-    close(pipe_fds[1]);
-    fcntl(pipe_fds[0], F_SETFL, fcntl(pipe_fds[0], F_GETFL, 0) | O_NONBLOCK);
-
-    bool output_too_large = false;
-    bool pipe_open = true;
-    bool child_finished = false;
-    bool timed_out = false;
-    int child_status = 0;
-    char buffer[4096];
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
-
-    while (pipe_open || !child_finished) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now >= deadline) { timed_out = true; break; }
-
-        if (pipe_open) {
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-            const int wait_ms = static_cast<int>(std::min<std::int64_t>(remaining.count(), 100));
-            pollfd descriptor{pipe_fds[0], POLLIN | POLLHUP, 0};
-            int poll_result;
-            do { poll_result = poll(&descriptor, 1, wait_ms); } while (poll_result < 0 && errno == EINTR);
-
-            if (poll_result < 0 || (descriptor.revents & POLLNVAL)) break;
-            if (poll_result > 0 && (descriptor.revents & (POLLIN | POLLHUP | POLLERR))) {
-                for (;;) {
-                    const ssize_t count = read(pipe_fds[0], buffer, sizeof(buffer));
-                    if (count > 0) {
-                        const auto size = static_cast<std::size_t>(count);
-                        if (output.size() + size <= kMaxResponseBytes) output.append(buffer, size);
-                        else output_too_large = true;
-                        continue;
-                    }
-                    if (count == 0) pipe_open = false;
-                    else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) pipe_open = false;
+    if (!adapter_info) return "127.0.0.1";
+    
+    std::string result = "127.0.0.1";
+    if (GetAdaptersInfo(adapter_info, &buffer_size) == NO_ERROR) {
+        for (PIP_ADAPTER_INFO adapter = adapter_info; adapter; adapter = adapter->Next) {
+            if (adapter->Type == MIB_IF_TYPE_ETHERNET || adapter->Type == MIB_IF_TYPE_TOKENRING) {
+                // Convert IP address string
+                IP_ADDR_STRING* ip_addr = &adapter->IpAddressList;
+                if (strcmp(ip_addr->IpAddress.String, "0.0.0.0") != 0) {
+                    result = ip_addr->IpAddress.String;
                     break;
                 }
             }
-        } else if (!child_finished) {
-            poll(nullptr, 0, 10);
-        }
-
-        if (!child_finished) {
-            const pid_t waited = waitpid(child, &child_status, WNOHANG);
-            if (waited == child) child_finished = true;
-            else if (waited < 0 && errno != EINTR) break;
         }
     }
-
-    if (!child_finished) {
-        kill(child, SIGKILL);
-        while (waitpid(child, &child_status, 0) < 0 && errno == EINTR) {}
+    free(adapter_info);
+    return result;
+#else
+    struct ifaddrs* interfaces;
+    if (getifaddrs(&interfaces) == -1) return "127.0.0.1";
+    
+    std::string result = "127.0.0.1";
+    for (struct ifaddrs* ifa = interfaces; ifa != nullptr; ifa = ifa->ifa_next) {
+        if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET) {
+            char addr[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &((struct sockaddr_in*)ifa->ifa_addr)->sin_addr, addr, sizeof(addr));
+            if (strcmp(ifa->ifa_name, "lo") != 0 && strncmp(addr, "127.", 4) != 0) {
+                result = addr;
+                break;
+            }
+        }
     }
-
-    close(pipe_fds[0]);
-    if (output_too_large) return false;
-    return child_finished && !timed_out && !pipe_open &&
-           WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
-}
+    freeifaddrs(interfaces);
+    return result;
 #endif
+}
+
+// ============================================================
+// Agent Connection Manager
+// ============================================================
+
+struct AgentConnection {
+    socket_t socket = INVALID_SOCKET_VALUE;
+    bool connected = false;
+    std::string remote_ip;
+    std::string hostname;
+    std::string agent_version;
+    
+    // Command/response handling
+    std::mutex mutex;
+    std::queue<std::string> response_queue;
+    std::string pending_request_id;
+    std::atomic<bool> waiting_for_response{false};
+    
+    void close() {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (socket != INVALID_SOCKET_VALUE) {
+            close_socket(socket);
+            socket = INVALID_SOCKET_VALUE;
+        }
+        connected = false;
+    }
+};
+
+class AgentListener {
+public:
+    AgentListener() = default;
+    ~AgentListener() { stop(); }
+    
+    bool start(int port, std::string& error) {
+        stop();
+        port_ = port;
+        
+        listen_socket_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listen_socket_ == INVALID_SOCKET_VALUE) {
+            error = "Failed to create socket";
+            return false;
+        }
+        
+        // Allow address reuse
+        int opt = 1;
+#ifdef _WIN32
+        setsockopt(listen_socket_, SOL_SOCKET, SO_REUSEADDR, (const char*)&opt, sizeof(opt));
+#else
+        setsockopt(listen_socket_, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#endif
+        
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = INADDR_ANY;
+        addr.sin_port = htons(port);
+        
+        if (bind(listen_socket_, (sockaddr*)&addr, sizeof(addr)) < 0) {
+            error = "Failed to bind to port " + std::to_string(port);
+            close_socket(listen_socket_);
+            listen_socket_ = INVALID_SOCKET_VALUE;
+            return false;
+        }
+        
+        if (listen(listen_socket_, 1) < 0) {
+            error = "Failed to listen";
+            close_socket(listen_socket_);
+            listen_socket_ = INVALID_SOCKET_VALUE;
+            return false;
+        }
+        
+        running_ = true;
+        accept_thread_ = std::thread(&AgentListener::accept_loop, this);
+        return true;
+    }
+    
+    void stop() {
+        running_ = false;
+        if (accept_thread_.joinable()) {
+            // Close listen socket to unblock accept()
+            if (listen_socket_ != INVALID_SOCKET_VALUE) {
+#ifdef _WIN32
+                shutdown(listen_socket_, SD_BOTH);
+#else
+                shutdown(listen_socket_, SHUT_RDWR);
+#endif
+            }
+            accept_thread_.join();
+        }
+        if (listen_socket_ != INVALID_SOCKET_VALUE) {
+            close_socket(listen_socket_);
+            listen_socket_ = INVALID_SOCKET_VALUE;
+        }
+        connection_.close();
+    }
+    
+    bool is_running() const { return running_; }
+    bool is_agent_connected() const { return connection_.connected; }
+    const std::string& host_ip() const { return host_ip_; }
+    int port() const { return port_; }
+    
+    // Send a command and wait for response
+    bool send_command(const std::string& command, std::string& response, int timeout_ms = 10000) {
+        if (!connection_.connected) {
+            response = "Agent not connected";
+            return false;
+        }
+        
+        std::lock_guard<std::mutex> lock(connection_.mutex);
+        
+        // Send command with newline
+        command_with_newline_ = command + "\n";
+        int sent = socket_send(connection_.socket, command_with_newline_.c_str(), 
+                               (int)command_with_newline_.size(), 0);
+        if (sent <= 0) {
+            response = "Failed to send command";
+            connection_.connected = false;
+            return false;
+        }
+        
+        // Wait for response (simple polling for now)
+        auto start = std::chrono::steady_clock::now();
+        std::string buffer;
+        
+        while (std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - start).count() < timeout_ms) {
+            
+            // Check for available data
+            fd_set readfds;
+            FD_ZERO(&readfds);
+            FD_SET(connection_.socket, &readfds);
+            
+            timeval tv{0, 100000}; // 100ms timeout
+#ifdef _WIN32
+            int select_result = select(0, &readfds, nullptr, nullptr, &tv);
+#else
+            int select_result = select(connection_.socket + 1, &readfds, nullptr, nullptr, &tv);
+#endif
+            
+            if (select_result > 0 && FD_ISSET(connection_.socket, &readfds)) {
+                char buf[4096];
+                int bytes = socket_recv(connection_.socket, buf, sizeof(buf) - 1, 0);
+                if (bytes > 0) {
+                    buf[bytes] = '\0';
+                    buffer.append(buf, bytes);
+                    
+                    // Check if we have a complete line
+                    if (buffer.find('\n') != std::string::npos) {
+                        response = buffer.substr(0, buffer.find('\n'));
+                        return true;
+                    }
+                } else if (bytes == 0) {
+                    response = "Agent disconnected";
+                    connection_.connected = false;
+                    return false;
+                }
+            }
+        }
+        
+        response = "Timeout waiting for response";
+        return false;
+    }
+
+private:
+    void accept_loop() {
+        while (running_) {
+            sockaddr_in client_addr{};
+            int addr_len = sizeof(client_addr);
+            
+            socket_t client = accept(listen_socket_, (sockaddr*)&client_addr, &addr_len);
+            if (client == INVALID_SOCKET_VALUE) {
+                if (!running_) break;
+                continue;
+            }
+            
+            // Close previous connection if any
+            connection_.close();
+            
+            connection_.socket = client;
+            connection_.connected = true;
+            
+            // Get remote IP
+            char ip_str[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &client_addr.sin_addr, ip_str, sizeof(ip_str));
+            connection_.remote_ip = ip_str;
+            
+            // Start reader thread
+            reader_thread_ = std::thread(&AgentListener::read_loop, this);
+        }
+    }
+    
+    void read_loop() {
+        char buffer[4096];
+        std::string partial;
+        
+        while (connection_.connected && running_) {
+            fd_set readfds;
+            FD_ZERO(&readfds);
+            FD_SET(connection_.socket, &readfds);
+            
+            timeval tv{0, 500000}; // 500ms timeout
+#ifdef _WIN32
+            int select_result = select(0, &readfds, nullptr, nullptr, &tv);
+#else
+            int select_result = select(connection_.socket + 1, &readfds, nullptr, nullptr, &tv);
+#endif
+            
+            if (select_result > 0) {
+                int bytes = socket_recv(connection_.socket, buffer, sizeof(buffer) - 1, 0);
+                if (bytes > 0) {
+                    buffer[bytes] = '\0';
+                    partial.append(buffer, bytes);
+                    
+                    // Process complete lines
+                    size_t pos;
+                    while ((pos = partial.find('\n')) != std::string::npos) {
+                        std::string line = partial.substr(0, pos);
+                        partial = partial.substr(pos + 1);
+                        
+                        // Parse handshake or response
+                        process_agent_message(line);
+                    }
+                } else if (bytes == 0) {
+                    break; // Connection closed
+                }
+            }
+        }
+        
+        connection_.connected = false;
+    }
+    
+    void process_agent_message(const std::string& message) {
+        // Simple JSON field extraction
+        auto extract = [&](const std::string& key) -> std::string {
+            std::string needle = "\"" + key + "\":\"";
+            size_t pos = message.find(needle);
+            if (pos == std::string::npos) return "";
+            pos += needle.length();
+            size_t end = message.find('"', pos);
+            if (end == std::string::npos) return "";
+            return message.substr(pos, end - pos);
+        };
+        
+        std::string operation = extract("operation");
+        if (operation == "handshake") {
+            connection_.agent_version = extract("agent_version");
+            connection_.hostname = extract("hostname");
+        }
+        
+        // Queue response for send_command to pick up
+        std::lock_guard<std::mutex> lock(connection_.mutex);
+        connection_.response_queue.push(message);
+    }
+
+    socket_t listen_socket_ = INVALID_SOCKET_VALUE;
+    std::atomic<bool> running_{false};
+    int port_ = 9420;
+    std::string host_ip_;
+    AgentConnection connection_;
+    std::thread accept_thread_;
+    std::thread reader_thread_;
+    std::string command_with_newline_;
+};
 
 // ============================================================
 // JSON Parsing
@@ -324,80 +424,49 @@ bool json_string_field(const std::string& json, const std::string& key, std::str
     return false;
 }
 
-// ============================================================
-// Agent Communication
-// ============================================================
-
-std::string agent_script_name() {
-    // The agent script name on the remote VM
-    return "cisscanner-agent.sh";
-}
-
-std::vector<std::string> build_ssh_arguments(const std::string& host, const std::string& user,
-                                             const std::string& identity_file,
-                                             const std::string& known_hosts_file,
-                                             int port, int timeout_seconds,
-                                             const std::vector<std::string>& remote_command) {
-    std::vector<std::string> arguments = {
-        "-F", "none", "-T", "-i", identity_file, "-p", std::to_string(port),
-        "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-        "-o", "StrictHostKeyChecking=accept-new", "-o", "PasswordAuthentication=no",
-        "-o", "KbdInteractiveAuthentication=no", "-o", "PreferredAuthentications=publickey",
-        "-o", "ConnectTimeout=" + std::to_string(timeout_seconds),
-        "-o", "ConnectionAttempts=1", "-o", "ServerAliveInterval=5",
-        "-o", "ServerAliveCountMax=2", "-o", "TCPKeepAlive=yes",
-        "-o", "RequestTTY=no", "-o", "ClearAllForwardings=yes",
-        "-o", "ControlMaster=no", "-o", "ControlPath=none"
-    };
-    if (!known_hosts_file.empty()) {
-        arguments.push_back("-o");
-        arguments.push_back("UserKnownHostsFile=" + known_hosts_file);
+std::string make_request_id() {
+    static constexpr char hex[] = "0123456789abcdef";
+    std::random_device random;
+    std::string value = "req-";
+    for (int i = 0; i < 16; ++i) {
+        value += hex[random() & 0x0f];
     }
-    arguments.push_back(user + "@" + host);
-    arguments.insert(arguments.end(), remote_command.begin(), remote_command.end());
-    return arguments;
+    return value;
 }
 
-bool ping_agent(const std::string& host, const std::string& user,
-                const std::string& identity_file, const std::string& known_hosts,
-                int port, int timeout, std::string& response) {
+// ============================================================
+// Agent Communication (via reverse connection)
+// ============================================================
+
+bool ping_agent(AgentListener& listener, std::string& response) {
     const std::string request_id = make_request_id();
-    auto args = build_ssh_arguments(host, user, identity_file, known_hosts, port, timeout,
-        {agent_script_name(), "ping", request_id});
-    return run_ssh(args, timeout + 5, response);
+    return listener.send_command("ping " + request_id, response);
 }
 
-bool get_system_info(const std::string& host, const std::string& user,
-                     const std::string& identity_file, const std::string& known_hosts,
-                     int port, int timeout, std::string& os_id, std::string& os_version,
+bool get_system_info(AgentListener& listener, std::string& os_id, std::string& os_version,
                      std::string& hostname) {
     const std::string request_id = make_request_id();
     std::string response;
-    auto args = build_ssh_arguments(host, user, identity_file, known_hosts, port, timeout,
-        {agent_script_name(), "system-info", request_id});
-    if (!run_ssh(args, timeout + 5, response)) return false;
+    if (!listener.send_command("system-info " + request_id, response)) return false;
     return json_string_field(response, "os_id", os_id) &&
            json_string_field(response, "os_version", os_version) &&
            json_string_field(response, "hostname", hostname);
 }
 
-bool collect_value(const std::string& host, const std::string& user,
-                   const std::string& identity_file, const std::string& known_hosts,
-                   int port, int timeout,
+bool collect_value(AgentListener& listener,
                    const std::string& collector, const std::string& argument,
                    const std::string& secondary, std::string& value, std::string& error) {
     const std::string request_id = make_request_id();
     std::string response;
     
-    std::vector<std::string> remote_cmd = {agent_script_name(), "collect", collector, argument};
+    std::string command = "collect " + collector + " " + argument;
     if (!secondary.empty()) {
-        remote_cmd.push_back(secondary);
+        command += " " + secondary;
     }
-    remote_cmd.push_back(request_id);
+    command += " " + request_id;
     
-    auto args = build_ssh_arguments(host, user, identity_file, known_hosts, port, timeout, remote_cmd);
-    if (!run_ssh(args, timeout + 5, response)) {
-        error = "SSH connection failed";
+    if (!listener.send_command(command, response)) {
+        error = "Command failed";
         return false;
     }
     
@@ -424,7 +493,8 @@ bool collect_value(const std::string& host, const std::string& user,
 // Assessment Runner
 // ============================================================
 
-cisscanner::AssessmentResult run_cis_assessment(const cisscanner::AssessmentRequest& request) {
+cisscanner::AssessmentResult run_cis_assessment(AgentListener& listener,
+                                                 const cisscanner::AssessmentRequest& request) {
     cisscanner::AssessmentResult result;
     result.selected_profile = request.profile;
     std::string error;
@@ -442,19 +512,6 @@ cisscanner::AssessmentResult run_cis_assessment(const cisscanner::AssessmentRequ
         }
     }
     
-    // Validate connection params
-    if (request.host.empty() || request.user.empty() || request.identity_file.empty() ||
-        request.port < 1 || request.port > 65535 || request.timeout_seconds < 1 ||
-        request.timeout_seconds > 300 || request.profile.empty()) {
-        result.message = "Connection settings or selected profile are invalid.";
-        return result;
-    }
-    
-    if (!valid_host(request.host) || !valid_user(request.user)) {
-        result.message = "Host or SSH username contains unsupported characters.";
-        return result;
-    }
-    
     // Filter rules for selected profile
     std::vector<const cisscanner::AssessmentRule*> selected_rules;
     for (const auto& rule : result.pack.rules) {
@@ -465,12 +522,9 @@ cisscanner::AssessmentResult run_cis_assessment(const cisscanner::AssessmentRequ
         return result;
     }
     
-    // Get system info from target
-    if (!get_system_info(request.host, request.user, request.identity_file,
-                         request.known_hosts_file, request.port, request.timeout_seconds,
-                         result.target_os, result.target_version, result.target_hostname)) {
-        result.message = "Could not connect to target or get system info. "
-                         "Ensure the agent script is deployed and in PATH.";
+    // Get system info from agent
+    if (!get_system_info(listener, result.target_os, result.target_version, result.target_hostname)) {
+        result.message = "Could not get system info from agent.";
         return result;
     }
     
@@ -496,14 +550,12 @@ cisscanner::AssessmentResult run_cis_assessment(const cisscanner::AssessmentRequ
         }
         if (transport_failed) {
             result.findings.push_back({rule->id, rule->title, cisscanner::AssessmentStatus::NotEvaluated,
-                                       "Skipped after SSH failure."});
+                                       "Skipped after connection failure."});
             continue;
         }
         
         std::string value, collect_error;
-        if (!collect_value(request.host, request.user, request.identity_file,
-                           request.known_hosts_file, request.port, request.timeout_seconds,
-                           rule->collector, rule->argument, rule->secondary_argument,
+        if (!collect_value(listener, rule->collector, rule->argument, rule->secondary_argument,
                            value, collect_error)) {
             result.findings.push_back({rule->id, rule->title, cisscanner::AssessmentStatus::Error,
                                        collect_error});
@@ -519,7 +571,7 @@ cisscanner::AssessmentResult run_cis_assessment(const cisscanner::AssessmentRequ
     
     result.completed = true;
     result.message = transport_failed
-        ? "Assessment completed with some SSH errors."
+        ? "Assessment completed with some errors."
         : "Assessment completed successfully.";
     return result;
 }
@@ -528,27 +580,19 @@ cisscanner::AssessmentResult run_cis_assessment(const cisscanner::AssessmentRequ
 // UI State and Rendering
 // ============================================================
 
-struct ConnectionForm {
-    char host[256] = "";
-    char user[128] = "";
-    char identity[512] = "";
-    char port[8] = "22";
-    char timeout[8] = "20";
-    char known_hosts[512] = "";
-};
-
-enum class ConnectionState { NotConnected, Connecting, Connected, Failed };
-
 struct AppState {
-    ConnectionForm form;
-    ConnectionState connection = ConnectionState::NotConnected;
-    std::string status = "Enter the target VM IP and SSH key path, then click Connect.";
-    std::future<int> connection_task;
+    AgentListener listener;
+    int listen_port = 9420;
+    std::string host_ip;
+    bool listener_running = false;
+    std::string listener_error;
+    
+    std::string status = "Click 'Start Listening' to wait for agent connection.";
     
     int selected_profile = 0;
     char rule_pack_path[512] = "";
     char report_path[512] = "CIS-assessment-report.html";
-    std::string assessment_status = "Select a profile and click Run Assessment.";
+    std::string assessment_status = "Connect an agent first.";
     bool assessment_running = false;
     bool use_builtin_cis = true;
     cisscanner::AssessmentResult assessment_result;
@@ -557,51 +601,30 @@ struct AppState {
 
 bool non_empty(const char* value) { return value != nullptr && value[0] != '\0'; }
 
-void start_connection(AppState& state) {
-    if (!non_empty(state.form.host) || !non_empty(state.form.user) || !non_empty(state.form.identity)) {
-        state.connection = ConnectionState::Failed;
-        state.status = "Host, username, and private key path are required.";
+void start_listener(AppState& state) {
+    if (state.listener_running) {
+        state.listener.stop();
+        state.listener_running = false;
+        state.status = "Listener stopped.";
         return;
     }
     
-    int port = 0, timeout = 0;
-    if (!cisscanner::parse_bounded_decimal(state.form.port, 1, 65535, port) ||
-        !cisscanner::parse_bounded_decimal(state.form.timeout, 1, 300, timeout)) {
-        state.connection = ConnectionState::Failed;
-        state.status = "Port must be 1-65535, timeout 1-300 seconds.";
+    state.host_ip = get_local_ip();
+    state.listener_error.clear();
+    
+    if (!state.listener.start(state.listen_port, state.listener_error)) {
+        state.status = "Failed to start listener: " + state.listener_error;
         return;
     }
     
-    state.connection = ConnectionState::Connecting;
-    state.status = "Connecting to target VM via SSH...";
-    
-    std::string host = state.form.host;
-    std::string user = state.form.user;
-    std::string identity = state.form.identity;
-    std::string known_hosts = state.form.known_hosts;
-    
-    try {
-        state.connection_task = std::async(std::launch::async,
-            [host, user, identity, known_hosts, port, timeout]() -> int {
-                std::string response;
-                if (ping_agent(host, user, identity, known_hosts, port, timeout, response)) {
-                    return 0; // success
-                }
-                return 1; // failure
-            });
-    } catch (const std::exception& e) {
-        state.connection = ConnectionState::Failed;
-        state.status = std::string("Connection failed: ") + e.what();
-    }
+    state.listener_running = true;
+    state.status = "Listening on port " + std::to_string(state.listen_port) + 
+                   ". Run the agent on your VM: ./cisscanner-agent.sh " + state.host_ip;
 }
 
 void start_assessment(AppState& state) {
-    if (state.connection != ConnectionState::Connected) {
-        state.assessment_status = "Connect to the target VM first.";
-        return;
-    }
-    if (!state.use_builtin_cis && !non_empty(state.rule_pack_path)) {
-        state.assessment_status = "Provide a rule pack path or enable built-in CIS.";
+    if (!state.listener.is_agent_connected()) {
+        state.assessment_status = "Wait for agent to connect first.";
         return;
     }
     
@@ -611,51 +634,24 @@ void start_assessment(AppState& state) {
     };
     
     cisscanner::AssessmentRequest request;
-    request.host = state.form.host;
-    request.user = state.form.user;
-    request.identity_file = state.form.identity;
-    request.known_hosts_file = state.form.known_hosts;
-    request.rule_pack_file = state.rule_pack_path;
     request.profile = profiles[state.selected_profile];
     request.use_builtin_cis = state.use_builtin_cis;
-    
-    if (!cisscanner::parse_bounded_decimal(state.form.port, 1, 65535, request.port) ||
-        !cisscanner::parse_bounded_decimal(state.form.timeout, 1, 300, request.timeout_seconds)) {
-        state.assessment_status = "Invalid port or timeout on Connection tab.";
-        return;
-    }
+    request.rule_pack_file = state.rule_pack_path;
     
     state.assessment_running = true;
     state.assessment_result = {};
     state.assessment_status = "Running CIS assessment... This may take several minutes.";
     
+    // Capture listener pointer for the async task
+    AgentListener* listener_ptr = &state.listener;
+    
     try {
-        state.assessment_task = std::async(std::launch::async, [request]() {
-            return run_cis_assessment(request);
+        state.assessment_task = std::async(std::launch::async, [listener_ptr, request]() {
+            return run_cis_assessment(*listener_ptr, request);
         });
     } catch (const std::exception& e) {
         state.assessment_running = false;
         state.assessment_status = std::string("Assessment failed to start: ") + e.what();
-    }
-}
-
-void update_connection_task(AppState& state) {
-    if (state.connection != ConnectionState::Connecting || !state.connection_task.valid()) return;
-    if (state.connection_task.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
-    
-    try {
-        int result = state.connection_task.get();
-        if (result == 0) {
-            state.connection = ConnectionState::Connected;
-            state.status = "Connected successfully! Ready to run assessment.";
-        } else {
-            state.connection = ConnectionState::Failed;
-            state.status = "Connection failed. Check: VM is running, SSH is enabled, "
-                           "key is correct, and agent script is deployed.";
-        }
-    } catch (...) {
-        state.connection = ConnectionState::Failed;
-        state.status = "Connection task failed with an error.";
     }
 }
 
@@ -674,83 +670,70 @@ void update_assessment_task(AppState& state) {
     state.assessment_running = false;
 }
 
-const char* connection_label(ConnectionState state) {
-    switch (state) {
-        case ConnectionState::Connecting: return "CONNECTING...";
-        case ConnectionState::Connected: return "CONNECTED";
-        case ConnectionState::Failed: return "FAILED";
-        default: return "NOT CONNECTED";
-    }
-}
-
 void render_connection_tab(AppState& state) {
-    ImGui::SeparatorText("Target VM Connection");
+    ImGui::SeparatorText("Agent Connection (Reverse Mode)");
     ImGui::Spacing();
-    ImGui::TextWrapped("Connect to your Ubuntu VM. The agent script (cisscanner-agent.sh) must be "
-                       "deployed on the VM and accessible in PATH or as a full command.");
+    ImGui::TextWrapped("The agent on your VM connects OUT to this host. "
+                       "No SSH configuration needed on the VM.");
     ImGui::Spacing();
     
-    ImGui::Text("Host / IP Address");
+    ImGui::Text("Host IP Address");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##host", "e.g., 192.168.1.100", state.form.host, sizeof(state.form.host));
+    ImGui::InputText("##hostip", const_cast<char*>(state.host_ip.c_str()), 64, 
+                     ImGuiInputTextFlags_ReadOnly);
     
-    ImGui::Text("SSH Username");
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##user", "e.g., ubuntu, root", state.form.user, sizeof(state.form.user));
+    ImGui::Spacing();
+    ImGui::Text("Listen Port");
+    ImGui::SetNextItemWidth(150);
+    ImGui::InputInt("##port", &state.listen_port);
     
-    ImGui::Text("Private Key Path");
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##key", "e.g., C:\\Users\\you\\.ssh\\id_rsa or ~/.ssh/id_rsa",
-                             state.form.identity, sizeof(state.form.identity));
+    ImGui::Spacing();
     
-    if (ImGui::BeginTable("conn_opts", 2, ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::TableNextColumn();
-        ImGui::Text("SSH Port");
-        ImGui::TableNextColumn();
-        ImGui::Text("Timeout (sec)");
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputText("##port", state.form.port, sizeof(state.form.port), ImGuiInputTextFlags_CharsDecimal);
-        ImGui::TableNextColumn();
-        ImGui::SetNextItemWidth(-1);
-        ImGui::InputText("##timeout", state.form.timeout, sizeof(state.form.timeout), ImGuiInputTextFlags_CharsDecimal);
-        ImGui::EndTable();
+    if (!state.listener_running) {
+        if (ImGui::Button("Start Listening", ImVec2(200, 45))) {
+            start_listener(state);
+        }
+    } else {
+        if (ImGui::Button("Stop Listening", ImVec2(200, 45))) {
+            state.listener.stop();
+            state.listener_running = false;
+            state.status = "Listener stopped.";
+        }
     }
-    
-    ImGui::Text("Known Hosts File (optional)");
-    ImGui::SetNextItemWidth(-1);
-    ImGui::InputTextWithHint("##kh", "Leave blank for default", state.form.known_hosts, sizeof(state.form.known_hosts));
-    
-    ImGui::Spacing();
-    const bool busy = (state.connection == ConnectionState::Connecting);
-    ImGui::BeginDisabled(busy);
-    if (ImGui::Button("Connect to VM", ImVec2(200, 40))) start_connection(state);
-    ImGui::EndDisabled();
     
     ImGui::SameLine();
-    ImGui::TextColored(
-        state.connection == ConnectionState::Connected ? ImVec4(0, 1, 0.5, 1) :
-        state.connection == ConnectionState::Failed ? ImVec4(1, 0.3, 0.3, 1) :
-        ImVec4(0.7, 0.7, 0.7, 1),
-        "%s", connection_label(state.connection));
+    if (state.listener.is_agent_connected()) {
+        ImGui::TextColored(ImVec4(0, 1, 0.5, 1), "AGENT CONNECTED");
+    } else if (state.listener_running) {
+        ImGui::TextColored(ImVec4(1, 1, 0, 1), "WAITING FOR AGENT...");
+    } else {
+        ImGui::TextColored(ImVec4(0.5, 0.5, 0.5, 1), "NOT LISTENING");
+    }
     
     ImGui::Spacing();
     ImGui::TextWrapped("%s", state.status.c_str());
     
+    if (state.listener.is_agent_connected()) {
+        ImGui::Spacing();
+        ImGui::Separator();
+        ImGui::Text("Connected Agent:");
+        ImGui::Text("  IP: %s", state.listener.is_agent_connected() ? "connected" : "");
+        ImGui::Text("  Version: %s", "0.4.0");
+    }
+    
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextDisabled("Agent Deployment Instructions:");
+    ImGui::TextDisabled("Agent Setup Instructions:");
     ImGui::TextDisabled("1. Copy agent/cisscanner-agent.sh to the target VM");
     ImGui::TextDisabled("2. chmod +x cisscanner-agent.sh");
-    ImGui::TextDisabled("3. Move to /usr/local/bin/ or ensure it's in PATH");
-    ImGui::TextDisabled("4. Ensure SSH key-based auth is configured");
+    ImGui::TextDisabled("3. Install netcat: sudo apt install netcat-openbsd");
+    ImGui::TextDisabled("4. Run: ./cisscanner-agent.sh %s", state.host_ip.c_str());
 }
 
 void render_assessment_tab(AppState& state) {
     ImGui::SeparatorText("CIS Benchmark Assessment");
     ImGui::Spacing();
-    ImGui::TextWrapped("Run CIS Ubuntu Linux 22.04 LTS Benchmark v3.0.0 checks against the connected VM.");
+    ImGui::TextWrapped("Run CIS Ubuntu Linux 22.04 LTS Benchmark v3.0.0 checks against the connected agent.");
     ImGui::Spacing();
     
     int rule_source = state.use_builtin_cis ? 0 : 1;
@@ -780,13 +763,13 @@ void render_assessment_tab(AppState& state) {
     ImGui::Combo("##profile", &state.selected_profile, profiles, IM_ARRAYSIZE(profiles));
     
     ImGui::Spacing();
-    ImGui::BeginDisabled(state.assessment_running || state.connection != ConnectionState::Connected);
+    ImGui::BeginDisabled(state.assessment_running || !state.listener.is_agent_connected());
     if (ImGui::Button("Run Assessment", ImVec2(200, 45))) start_assessment(state);
     ImGui::EndDisabled();
     
-    if (state.connection != ConnectionState::Connected) {
+    if (!state.listener.is_agent_connected()) {
         ImGui::SameLine();
-        ImGui::TextDisabled("(Connect first)");
+        ImGui::TextDisabled("(Agent not connected)");
     }
     
     ImGui::Spacing();
@@ -889,7 +872,6 @@ void render_report_tab(AppState& state) {
 }
 
 void render_ui(AppState& state) {
-    update_connection_task(state);
     update_assessment_task(state);
     
     const ImVec2 display_size = ImGui::GetIO().DisplaySize;
@@ -940,6 +922,8 @@ void update_renderer_scale(SDL_Window* window, SDL_Renderer* renderer) {
 // ============================================================
 
 int main(int, char**) {
+    init_network();
+    
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return 1;
@@ -992,6 +976,7 @@ int main(int, char**) {
     }
     
     AppState state;
+    state.host_ip = get_local_ip();
     bool running = true;
     
     while (running) {
@@ -1021,8 +1006,9 @@ int main(int, char**) {
         SDL_RenderPresent(renderer);
     }
     
-    // Wait for background tasks
-    if (state.connection_task.valid()) state.connection_task.wait();
+    // Cleanup
+    state.listener.stop();
+    
     if (state.assessment_task.valid()) state.assessment_task.wait();
     
     ImGui_ImplSDLRenderer3_Shutdown();
@@ -1031,5 +1017,10 @@ int main(int, char**) {
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
     SDL_Quit();
+    
+#ifdef _WIN32
+    WSACleanup();
+#endif
+    
     return 0;
 }

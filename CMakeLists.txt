@@ -63,6 +63,11 @@ target_link_libraries(cisscanner-scanner PRIVATE
   SDL3::SDL3
   Threads::Threads)
 
+# Windows: link Winsock and IP helper API
+if(WIN32)
+  target_link_libraries(cisscanner-scanner PRIVATE ws2_32 iphlpapi)
+endif()
+
 if(MSVC)
   target_compile_options(cisscanner-scanner PRIVATE /W4 /permissive-)
 else()
