@@ -632,7 +632,7 @@ bool collect_value(AgentListener& listener,
     command += " " + request_id;
     
     if (!listener.send_command(command, response)) {
-        error = "Command failed";
+        error = response;  // Pass through the real error (timeout, disconnect, etc.)
         return false;
     }
     
@@ -724,9 +724,23 @@ cisscanner::AssessmentResult run_cis_assessment(AgentListener& listener,
         std::string value, collect_error;
         if (!collect_value(listener, rule->collector, rule->argument, rule->secondary_argument,
                            value, collect_error)) {
-            result.findings.push_back({rule->id, rule->title, cisscanner::AssessmentStatus::Error,
-                                       collect_error});
-            transport_failed = true;
+            // Only treat as a transport failure if the connection itself is broken.
+            // Rule-level errors (collector failed, missing value, etc.) must NOT
+            // abort the whole assessment - record the error and keep going.
+            const bool transport_error =
+                collect_error.find("Timeout") != std::string::npos ||
+                collect_error.find("not connected") != std::string::npos ||
+                collect_error.find("Connection lost") != std::string::npos ||
+                collect_error.find("Socket is invalid") != std::string::npos;
+            
+            if (transport_error) {
+                transport_failed = true;
+                result.findings.push_back({rule->id, rule->title, cisscanner::AssessmentStatus::NotEvaluated,
+                                           "Connection failure: " + collect_error});
+            } else {
+                result.findings.push_back({rule->id, rule->title, cisscanner::AssessmentStatus::Error,
+                                           collect_error});
+            }
             continue;
         }
         
@@ -997,21 +1011,15 @@ void render_assessment_tab(AppState& state) {
         ImGui::EndTable();
     }
     ImGui::EndChild();
-}
-
-void render_report_tab(AppState& state) {
-    ImGui::SeparatorText("Export Report");
-    ImGui::Spacing();
-    ImGui::TextWrapped("Save the assessment results as a standalone HTML report for documentation.");
-    ImGui::Spacing();
     
-    ImGui::Text("Output file path");
+    // Save report - directly below the generated report
+    ImGui::Spacing();
+    ImGui::Text("Report file path");
     ImGui::SetNextItemWidth(-1);
-    ImGui::InputText("##report_path", state.report_path, sizeof(state.report_path));
-    
+    ImGui::InputText("##report_path_assess", state.report_path, sizeof(state.report_path));
     ImGui::Spacing();
     ImGui::BeginDisabled(!state.assessment_result.completed);
-    if (ImGui::Button("Save HTML Report", ImVec2(200, 40))) {
+    if (ImGui::Button("Save Report (HTML)", ImVec2(200, 40))) {
         std::string error;
         if (cisscanner::save_assessment_report_html(state.assessment_result, state.report_path, error)) {
             state.assessment_status = "Report saved: " + std::string(state.report_path);
@@ -1020,19 +1028,12 @@ void render_report_tab(AppState& state) {
         }
     }
     ImGui::EndDisabled();
-    
     if (!state.assessment_result.completed) {
-        ImGui::Spacing();
+        ImGui::SameLine();
         ImGui::TextDisabled("Run an assessment first to enable report export.");
     } else {
-        ImGui::Spacing();
-        ImGui::Text("Benchmark: %s %s", state.assessment_result.pack.benchmark.c_str(),
-                    state.assessment_result.pack.version.c_str());
-        ImGui::Text("Profile: %s", state.assessment_result.selected_profile.c_str());
-        ImGui::Text("Target: %s (%s %s)", state.assessment_result.target_hostname.c_str(),
-                    state.assessment_result.target_os.c_str(),
-                    state.assessment_result.target_version.c_str());
-        ImGui::Text("Total checks: %zu", state.assessment_result.findings.size());
+        ImGui::SameLine();
+        ImGui::TextDisabled("Standalone HTML report for documentation.");
     }
 }
 
@@ -1057,10 +1058,6 @@ void render_ui(AppState& state) {
         }
         if (ImGui::BeginTabItem("2. CIS Assessment")) {
             render_assessment_tab(state);
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("3. Report")) {
-            render_report_tab(state);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
