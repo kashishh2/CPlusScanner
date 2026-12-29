@@ -285,6 +285,10 @@ public:
             }
         }
         
+        // DEBUG: Log command being sent
+        std::cerr << "[SCANNER] Sending command: " << command << std::endl;
+        std::cerr << "[SCANNER] Extracted request_id: " << request_id << std::endl;
+        
         // Now acquire lock for sending command
         std::unique_lock<std::mutex> lock(connection_.mutex);
         
@@ -304,6 +308,8 @@ public:
             return false;
         }
         
+        std::cerr << "[SCANNER] Command sent successfully (" << sent << " bytes)" << std::endl;
+        
         // Release lock BEFORE waiting for response to avoid blocking reader thread
         lock.unlock();
         
@@ -321,6 +327,8 @@ public:
                 std::string queued_response = connection_.response_queue.front();
                 connection_.response_queue.pop();
                 
+                std::cerr << "[SCANNER] Checking queued response: " << queued_response << std::endl;
+                
                 // Extract request_id from response
                 std::string response_request_id;
                 size_t pos = queued_response.find("\"request_id\":\"");
@@ -332,9 +340,13 @@ public:
                     }
                 }
                 
+                std::cerr << "[SCANNER] Response request_id: " << response_request_id 
+                          << " vs expected: " << request_id << std::endl;
+                
                 // If this is our response, return it
                 if (response_request_id == request_id) {
                     response = queued_response;
+                    std::cerr << "[SCANNER] Match found! Returning response" << std::endl;
                     return true;
                 }
                 
@@ -474,9 +486,25 @@ private:
             return;
         }
         
+        // DEBUG: Log what we received
+        std::cerr << "[SCANNER] Received message: " << message << std::endl;
+        
+        // Extract request_id from response for debugging
+        std::string response_request_id;
+        size_t pos = message.find("\"request_id\":\"");
+        if (pos != std::string::npos) {
+            pos += 15;
+            size_t end = message.find('"', pos);
+            if (end != std::string::npos) {
+                response_request_id = message.substr(pos, end - pos);
+            }
+        }
+        std::cerr << "[SCANNER] Extracted request_id: " << response_request_id << std::endl;
+        
         // Queue response for send_command to pick up
         std::lock_guard<std::mutex> lock(connection_.mutex);
         connection_.response_queue.push(message);
+        std::cerr << "[SCANNER] Queued response. Queue size: " << connection_.response_queue.size() << std::endl;
     }
 
     socket_t listen_socket_ = INVALID_SOCKET_VALUE;
