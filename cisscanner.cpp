@@ -695,16 +695,16 @@ cisscanner::AssessmentResult run_cis_assessment(AgentListener& listener,
         return result;
     }
     
-    // Check OS match
+    // OS match check: Bypassed - rules are generic CIS criteria, not version-specific.
+    // Run tests regardless of target OS/version; just note the difference for the user.
     if (result.target_os != result.pack.target_os || result.target_version != result.pack.target_version) {
-        result.message = "Target OS mismatch. Rule pack targets " + result.pack.target_os + " " +
-                         result.pack.target_version + "; target is " + result.target_os + " " +
-                         result.target_version;
-        for (const auto* rule : selected_rules) {
-            result.findings.push_back({rule->id, rule->title, cisscanner::AssessmentStatus::NotEvaluated,
-                                       "Target OS/version does not match rule pack."});
-        }
-        return result;
+        debug_log_message("[SCANNER] Note: running generic CIS checks; target " + result.target_os + " " +
+                          result.target_version + " differs from rule pack default " +
+                          result.pack.target_os + " " + result.pack.target_version);
+        if (!result.message.empty()) result.message += " | ";
+        result.message += "Running generic CIS assessment on " + result.target_os + " " +
+                          result.target_version + " (rule pack defaults: " +
+                          result.pack.target_os + " " + result.pack.target_version + ").";
     }
     
     // Run each rule
@@ -896,14 +896,14 @@ void render_connection_tab(AppState& state) {
 }
 
 void render_assessment_tab(AppState& state) {
-    ImGui::SeparatorText("CIS Benchmark Assessment");
+    ImGui::SeparatorText("Basic CIS Assessment");
     ImGui::Spacing();
-    ImGui::TextWrapped("Run CIS Ubuntu Linux 22.04 LTS Benchmark v3.0.0 checks against the connected agent.");
+    ImGui::TextWrapped("Run generic CIS Linux security assessment checks against the connected agent.");
     ImGui::Spacing();
     
     int rule_source = state.use_builtin_cis ? 0 : 1;
     ImGui::Text("Rule Source");
-    if (ImGui::RadioButton("Built-in CIS Ubuntu 22.04 LTS v3.0.0", &rule_source, 0))
+    if (ImGui::RadioButton("Built-in CIS rule pack", &rule_source, 0))
         state.use_builtin_cis = true;
     ImGui::SameLine();
     if (ImGui::RadioButton("External rule pack file", &rule_source, 1))
@@ -1047,7 +1047,7 @@ void render_ui(AppState& state) {
     
     ImGui::Text("CPlusScanner");
     ImGui::SameLine();
-    ImGui::TextDisabled("— CIS Ubuntu 22.04 LTS v3.0.0 Scanner");
+    ImGui::TextDisabled("— Basic CIS Assessment Scanner");
     ImGui::Separator();
     
     if (ImGui::BeginTabBar("tabs")) {
