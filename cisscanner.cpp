@@ -56,6 +56,26 @@
 
 namespace {
 
+// Global debug log file
+std::ofstream debug_log;
+
+void init_debug_log() {
+    debug_log.open("cisscanner-debug.log", std::ios::out | std::ios::trunc);
+    if (debug_log.is_open()) {
+        debug_log << "=== CPlusScanner Debug Log ===" << std::endl;
+        debug_log << "Started: " << __DATE__ << " " << __TIME__ << std::endl;
+        debug_log << "================================" << std::endl << std::endl;
+    }
+}
+
+void debug_log_message(const std::string& message) {
+    std::cerr << message << std::endl;
+    if (debug_log.is_open()) {
+        debug_log << message << std::endl;
+        debug_log.flush();
+    }
+}
+
 // ============================================================
 // Network Layer - Cross-platform socket helpers
 // ============================================================
@@ -286,8 +306,8 @@ public:
         }
         
         // DEBUG: Log command being sent
-        std::cerr << "[SCANNER] Sending command: " << command << std::endl;
-        std::cerr << "[SCANNER] Extracted request_id: " << request_id << std::endl;
+        debug_log_message("[SCANNER] Sending command: " + command);
+        debug_log_message("[SCANNER] Extracted request_id: " + request_id);
         
         // Now acquire lock for sending command
         std::unique_lock<std::mutex> lock(connection_.mutex);
@@ -308,7 +328,7 @@ public:
             return false;
         }
         
-        std::cerr << "[SCANNER] Command sent successfully (" << sent << " bytes)" << std::endl;
+        debug_log_message("[SCANNER] Command sent successfully (" + std::to_string(sent) + " bytes)");
         
         // Release lock BEFORE waiting for response to avoid blocking reader thread
         lock.unlock();
@@ -327,7 +347,7 @@ public:
                 std::string queued_response = connection_.response_queue.front();
                 connection_.response_queue.pop();
                 
-                std::cerr << "[SCANNER] Checking queued response: " << queued_response << std::endl;
+                debug_log_message("[SCANNER] Checking queued response: " + queued_response);
                 
                 // Extract request_id from response
                 std::string response_request_id;
@@ -340,13 +360,13 @@ public:
                     }
                 }
                 
-                std::cerr << "[SCANNER] Response request_id: " << response_request_id 
-                          << " vs expected: " << request_id << std::endl;
+                debug_log_message("[SCANNER] Response request_id: " + response_request_id + 
+                                " vs expected: " + request_id);
                 
                 // If this is our response, return it
                 if (response_request_id == request_id) {
                     response = queued_response;
-                    std::cerr << "[SCANNER] Match found! Returning response" << std::endl;
+                    debug_log_message("[SCANNER] Match found! Returning response");
                     return true;
                 }
                 
@@ -487,7 +507,7 @@ private:
         }
         
         // DEBUG: Log what we received
-        std::cerr << "[SCANNER] Received message: " << message << std::endl;
+        debug_log_message("[SCANNER] Received message: " + message);
         
         // Extract request_id from response for debugging
         std::string response_request_id;
@@ -499,12 +519,12 @@ private:
                 response_request_id = message.substr(pos, end - pos);
             }
         }
-        std::cerr << "[SCANNER] Extracted request_id: " << response_request_id << std::endl;
+        debug_log_message("[SCANNER] Extracted request_id: " + response_request_id);
         
         // Queue response for send_command to pick up
         std::lock_guard<std::mutex> lock(connection_.mutex);
         connection_.response_queue.push(message);
-        std::cerr << "[SCANNER] Queued response. Queue size: " << connection_.response_queue.size() << std::endl;
+        debug_log_message("[SCANNER] Queued response. Queue size: " + std::to_string(connection_.response_queue.size()));
     }
 
     socket_t listen_socket_ = INVALID_SOCKET_VALUE;
@@ -1060,9 +1080,13 @@ void update_renderer_scale(SDL_Window* window, SDL_Renderer* renderer) {
 
 int main(int, char**) {
     init_network();
+    init_debug_log();
+    
+    debug_log_message("[SCANNER] Application starting...");
     
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
+        debug_log_message("[SCANNER] SDL_Init failed");
         return 1;
     }
     
