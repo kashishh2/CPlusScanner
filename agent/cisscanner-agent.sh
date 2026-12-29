@@ -13,7 +13,7 @@
 # and 'exec' can fail without killing the script
 
 PROTOCOL_VERSION="1"
-AGENT_VERSION="0.5.0"
+AGENT_VERSION="0.6.0"
 DEFAULT_PORT=9420
 
 # Colors for terminal output
@@ -200,7 +200,7 @@ do_mount_option() {
     fi
     local opts
     opts=$(awk -v mp="$mountpoint" '$2==mp {print $4; exit}' /proc/self/mounts)
-    if [[ ",$opts," == *",$option,"* ]]; then
+    if echo "$opts" | grep -q "\b$option\b"; then
         echo "present"
     else
         echo "absent"
@@ -434,22 +434,11 @@ main() {
     fi
     
     if [[ -z "$host_ip" ]]; then
-        log_error "Host IP is required"
+        log_error "No host IP provided"
         exit 1
     fi
     
-    # Validate IP format (basic)
-    if ! [[ "$host_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        log_error "Invalid IP address format: $host_ip"
-        exit 1
-    fi
-    
-    log_info "Connecting to host at ${YELLOW}${host_ip}:${port}${NC}..."
-    
-    # CRITICAL FIX: Use bash's /dev/tcp for true bidirectional communication
-    # This eliminates the need for netcat and avoids all FIFO/pipe deadlocks
-    # The /dev/tcp pseudo-device provides direct socket access with proper I/O
-    
+    log_info "Connecting to host at ${host_ip}:${port}..."
     log_info "Establishing connection..."
     
     # Open bidirectional socket connection using bash's built-in /dev/tcp
