@@ -13,7 +13,7 @@
 # and 'exec' can fail without killing the script
 
 PROTOCOL_VERSION="1"
-AGENT_VERSION="0.6.0"
+AGENT_VERSION="0.7.0"
 DEFAULT_PORT=9420
 
 # Colors for terminal output
@@ -465,8 +465,17 @@ main() {
     echo "$handshake" >&3
     log_success "Handshake sent"
     
-    # Give host a moment to process handshake
-    sleep 0.5
+    # Wait for ACK from host before entering command loop
+    log_info "Waiting for handshake acknowledgment..."
+    if ! IFS= read -r -t 5 -u 3 ack; then
+        log_warn "No ACK received within 5 seconds, proceeding anyway..."
+    else
+        if [[ "$ack" == *'"operation":"handshake_ack"'* ]]; then
+            log_success "Handshake ACK received"
+        else
+            log_warn "Unexpected ACK format: $ack"
+        fi
+    fi
     
     # Main loop: read commands from host (via fd 3), process them, send responses (via fd 3)
     # The /dev/tcp file descriptor supports both reading and writing on the same fd

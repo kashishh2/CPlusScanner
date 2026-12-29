@@ -498,9 +498,17 @@ private:
             connection_.agent_version = extract("agent_version");
             connection_.hostname = extract("hostname");
             
+            debug_log_message("[SCANNER] Handshake received from agent: " + connection_.hostname + 
+                            " (version: " + connection_.agent_version + ")");
+            
             // Mark agent as ready AFTER processing handshake
             std::lock_guard<std::mutex> lock(connection_.mutex);
             connection_.agent_ready = true;
+            
+            // Send ACK back to agent to confirm handshake received
+            std::string ack = "{\"operation\":\"handshake_ack\",\"status\":\"ok\"}\n";
+            int sent = socket_send(connection_.socket, ack.c_str(), (int)ack.size(), 0);
+            debug_log_message("[SCANNER] Sent handshake ACK to agent (" + std::to_string(sent) + " bytes)");
             
             // DO NOT queue handshake - it's not a command response
             return;
