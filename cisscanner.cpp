@@ -353,13 +353,10 @@ public:
                 std::string response_request_id;
                 size_t pos = queued_response.find("\"request_id\":\"");
                 if (pos != std::string::npos) {
-                    pos += 14;  // Length of "request_id":" - points at opening quote of value
-                    if (pos < queued_response.size() && queued_response[pos] == '"') {
-                        pos++;  // Skip opening quote
-                        size_t end = queued_response.find('"', pos);
-                        if (end != std::string::npos) {
-                            response_request_id = queued_response.substr(pos, end - pos);
-                        }
+                    pos += 14;  // Skip past "request_id":"
+                    size_t end = queued_response.find('"', pos);
+                    if (end != std::string::npos) {
+                        response_request_id = queued_response.substr(pos, end - pos);
                     }
                 }
                 
@@ -524,13 +521,10 @@ private:
         std::string response_request_id;
         size_t pos = message.find("\"request_id\":\"");
         if (pos != std::string::npos) {
-            pos += 14;
-            if (pos < message.size() && message[pos] == '"') {
-                pos++;
-                size_t end = message.find('"', pos);
-                if (end != std::string::npos) {
-                    response_request_id = message.substr(pos, end - pos);
-                }
+            pos += 14;  // Skip past "request_id":"
+            size_t end = message.find('"', pos);
+            if (end != std::string::npos) {
+                response_request_id = message.substr(pos, end - pos);
             }
         }
         debug_log_message("[SCANNER] Extracted request_id: " + response_request_id);
